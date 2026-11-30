@@ -1,0 +1,86 @@
+package com.absreader.data.prefs
+
+import android.content.Context
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.absreader.sync.abs.AbsSort
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.json.Json
+import javax.inject.Inject
+import javax.inject.Singleton
+
+private val Context.dataStore by preferencesDataStore("settings")
+
+@Singleton
+class SettingsRepository @Inject constructor(
+    @ApplicationContext context: Context,
+    private val json: Json,
+) {
+    private val store = context.dataStore
+
+    val activeAccountId: Flow<String?> = store.data.map { it[ACTIVE_ACCOUNT] }.distinctUntilChanged()
+
+    suspend fun setActiveAccount(id: String?) {
+        store.edit { if (id == null) it.remove(ACTIVE_ACCOUNT) else it[ACTIVE_ACCOUNT] = id }
+    }
+
+    fun libraryId(accountId: String): Flow<String?> =
+        store.data.map { it[stringPreferencesKey("library_$accountId")] }.distinctUntilChanged()
+
+    suspend fun setLibraryId(accountId: String, libraryId: String) {
+        store.edit { it[stringPreferencesKey("library_$accountId")] = libraryId }
+    }
+
+    val librarySort: Flow<Pair<AbsSort, Boolean>> = store.data.map { prefs ->
+        val sort = prefs[LIBRARY_SORT]?.let { s -> AbsSort.entries.firstOrNull { it.name == s } } ?: AbsSort.Title
+        sort to (prefs[LIBRARY_SORT_DESC] ?: false)
+    }.distinctUntilChanged()
+
+    suspend fun setLibrarySort(sort: AbsSort, descending: Boolean) {
+        store.edit {
+            it[LIBRARY_SORT] = sort.name
+            it[LIBRARY_SORT_DESC] = descending
+        }
+    }
+
+    val readerSettings: Flow<ReaderSettings> = store.data.map { it.readerSettings() }.distinctUntilChanged()
+
+    suspend fun currentReaderSettings(): ReaderSettings = store.data.first().readerSettings()
+
+    suspend fun updateReaderSettings(transform: (ReaderSettings) -> ReaderSettings) {
+        store.edit { prefs -> prefs[READER] = json.encodeToString(transform(prefs.readerSettings())) }
+    }
+
+    val appTheme: Flow<AppTheme> = store.data.map { prefs ->
+        prefs[APP_THEME]?.let { s -> AppTheme.entries.firstOrNull { it.name == s } } ?: AppTheme.System
+    }.distinctUntilChanged()
+
+    suspend fun setAppTheme(theme: AppTheme) {
+        store.edit { it[APP_THEME] = theme.name }
+    }
+
+    val dynamicColor: Flow<Boolean> = store.data.map { it[DYNAMIC_COLOR] ?: true }.distinctUntilChanged()
+
+    suspend fun setDynamicColor(enabled: Boolean) {
+        store.edit { it[DYNAMIC_COLOR] = enabled }
+    }
+
+    private fun Preferences.readerSettings(): ReaderSettings =
+        this[READER]?.let { runCatching { json.decodeFromString<ReaderSettings>(it) }.getOrNull() } ?: ReaderSettings()
+
+    private companion object {
+        val ACTIVE_ACCOUNT = stringPreferencesKey("active_account")
+        val LIBRARY_SORT = stringPreferencesKey("library_sort")
+        val LIBRARY_SORT_DESC = booleanPreferencesKey("library_sort_desc")
+        val READER = stringPreferencesKey("reader_settings")
+        val APP_THEME = stringPreferencesKey("app_theme")
+        val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
+    }
+}

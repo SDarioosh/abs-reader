@@ -1,0 +1,37 @@
+package com.absreader.sync
+
+import android.content.Context
+import androidx.hilt.work.HiltWorker
+import androidx.work.CoroutineWorker
+import androidx.work.WorkerParameters
+import com.absreader.data.AccountRepository
+import com.absreader.sync.abs.AbsException
+import dagger.assisted.Assisted
+import dagger.assisted.AssistedInject
+
+@HiltWorker
+class ProgressSyncWorker @AssistedInject constructor(
+    @Assisted context: Context,
+    @Assisted params: WorkerParameters,
+    private val progress: ProgressRepository,
+    private val accounts: AccountRepository,
+) : CoroutineWorker(context, params) {
+
+    override suspend fun doWork(): Result = try {
+        progress.pushDirty()
+        if (inputData.getBoolean(KEY_PULL, false)) {
+            accounts.activeClient()?.let { (account, client) -> progress.pullAll(account.id, client) }
+        }
+        Result.success()
+    } catch (_: AbsException.Network) {
+        if (runAttemptCount < 5) Result.retry() else Result.failure()
+    } catch (_: AbsException.Unauthorized) {
+        Result.failure()
+    } catch (_: AbsException) {
+        Result.failure()
+    }
+
+    companion object {
+        const val KEY_PULL = "pull"
+    }
+}

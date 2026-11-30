@@ -1,0 +1,234 @@
+package com.absreader.feature.library
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Tab
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.absreader.sync.abs.AbsSort
+import com.absreader.ui.components.BookGrid
+import com.absreader.ui.components.BookTile
+import com.absreader.ui.components.LoadingState
+import com.absreader.ui.components.MessageState
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LibraryScreen(
+    openBook: (String) -> Unit,
+    openFiltered: (kind: String, id: String, title: String) -> Unit,
+    readBook: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    viewModel: LibraryViewModel = hiltViewModel(),
+) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val books by viewModel.books.collectAsStateWithLifecycle()
+    val continueReading by viewModel.continueReading.collectAsStateWithLifecycle()
+
+    Scaffold(
+        modifier = modifier,
+        topBar = {
+            TopAppBar(
+                title = { LibraryPicker(state, viewModel::selectLibrary) },
+                actions = { if (state.mode == LibraryMode.Books) SortMenu(state.sort, state.descending, viewModel::setSort) },
+            )
+        },
+    ) { padding ->
+        Column(Modifier.padding(top = padding.calculateTopPadding()).fillMaxSize()) {
+            OutlinedTextField(
+                value = state.query,
+                onValueChange = viewModel::setQuery,
+                placeholder = { Text("Search titles, authors, series") },
+                leadingIcon = { Icon(Icons.Filled.Search, null) },
+                trailingIcon = {
+                    if (state.query.isNotEmpty()) {
+                        IconButton(onClick = { viewModel.setQuery("") }) { Icon(Icons.Filled.Clear, "Clear search") }
+                    }
+                },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+            )
+            if (state.query.isBlank()) {
+                PrimaryTabRow(selectedTabIndex = state.mode.ordinal) {
+                    LibraryMode.entries.forEach { mode ->
+                        Tab(
+                            selected = state.mode == mode,
+                            onClick = { viewModel.setMode(mode) },
+                            text = { Text(mode.name) },
+                        )
+                    }
+                }
+            }
+            PullToRefreshBox(
+                isRefreshing = state.loading && (books.isNotEmpty() || state.series.isNotEmpty()),
+                onRefresh = viewModel::refresh,
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                val mode = if (state.query.isNotBlank()) LibraryMode.Books else state.mode
+                when {
+                    state.error != null && books.isEmpty() ->
+                        MessageState(state.error!!, actionLabel = "Try again", onAction = viewModel::refresh)
+                    state.loading && books.isEmpty() && state.series.isEmpty() && state.authors.isEmpty() ->
+                        LoadingState()
+                    mode == LibraryMode.Books && books.isEmpty() && continueReading.isEmpty() ->
+                        MessageState(emptyMessage(state))
+                    mode == LibraryMode.Books -> BookGrid(
+                        books = books,
+                        onClick = { openBook(it.itemId) },
+                        loadingMore = state.loadingMore,
+                        canLoadMore = state.canLoadMore,
+                        onLoadMore = viewModel::loadMore,
+                        header = if (state.query.isBlank() && continueReading.isNotEmpty()) {
+                            {
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    ContinueReadingRow(continueReading, readBook)
+                                }
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    Text(
+                                        "All ebooks",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                        } else null,
+                    )
+                    mode == LibraryMode.Series -> LazyColumn(Modifier.fillMaxSize()) {
+                        items(state.series, key = { it.id }) { series ->
+                            ListItem(
+                                headlineContent = { Text(series.name) },
+                                supportingContent = { Text("${series.books.size} books") },
+                                modifier = Modifier.clickable { openFiltered("series", series.id, series.name) },
+                            )
+                            HorizontalDivider()
+                        }
+                    }
+                    else -> LazyColumn(Modifier.fillMaxSize()) {
+                        items(state.authors, key = { it.id }) { author ->
+                            ListItem(
+                                headlineContent = { Text(author.name) },
+                                supportingContent = { Text("${author.numBooks} books") },
+                                modifier = Modifier.clickable { openFiltered("author", author.id, author.name) },
+                            )
+                            HorizontalDivider()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun emptyMessage(state: LibraryUiState) =
+    if (state.query.isNotBlank()) "No ebooks match \"${state.query}\"." else "This library has no ebooks yet."
+
+@Composable
+private fun ContinueReadingRow(books: List<com.absreader.ui.components.UiBook>, readBook: (String) -> Unit) {
+    Column {
+        Text(
+            "Continue reading",
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+        )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
+            items(books, key = { it.itemId }) { book ->
+                BookTile(book, onClick = { readBook(book.itemId) }, modifier = Modifier.width(112.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryPicker(state: LibraryUiState, onSelect: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val current = state.libraries.firstOrNull { it.id == state.libraryId }
+    if (state.libraries.size <= 1) {
+        Text(current?.name ?: "Library", maxLines = 1, overflow = TextOverflow.Ellipsis)
+        return
+    }
+    TextButton(onClick = { open = true }) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(current?.name ?: "Library", style = MaterialTheme.typography.titleLarge, maxLines = 1)
+            Icon(Icons.Filled.ArrowDropDown, "Choose library")
+        }
+    }
+    DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        state.libraries.forEach { library ->
+            DropdownMenuItem(
+                text = { Text(library.name) },
+                leadingIcon = { if (library.id == state.libraryId) Icon(Icons.Filled.Check, null) },
+                onClick = {
+                    open = false
+                    onSelect(library.id)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SortMenu(sort: AbsSort, descending: Boolean, onChange: (AbsSort, Boolean) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    IconButton(onClick = { open = true }) { Icon(Icons.AutoMirrored.Filled.Sort, "Sort") }
+    DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        val labels = mapOf(
+            AbsSort.Title to "Title",
+            AbsSort.Author to "Author",
+            AbsSort.AddedAt to "Recently added",
+            AbsSort.PublishedYear to "Published year",
+        )
+        labels.forEach { (option, label) ->
+            DropdownMenuItem(
+                text = { Text(label) },
+                leadingIcon = { if (option == sort) Icon(Icons.Filled.Check, null) },
+                onClick = {
+                    open = false
+                    // Choosing the active option flips the direction.
+                    onChange(option, if (option == sort) !descending else option == AbsSort.AddedAt)
+                },
+            )
+        }
+    }
+}
