@@ -58,3 +58,44 @@ data class ProgressEntity(
     /** True while a local change hasn't been pushed. */
     val dirty: Boolean,
 )
+
+enum class AnnotationType { Bookmark, Highlight }
+
+@Entity(
+    tableName = "annotations",
+    indices = [Index("accountId", "itemId")],
+)
+data class AnnotationEntity(
+    @androidx.room.PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val accountId: String,
+    val itemId: String,
+    val type: AnnotationType,
+    val locatorJson: String,
+    /** ARGB tint for highlights. */
+    val color: Int? = null,
+    val note: String? = null,
+    /** Highlighted text, or a snippet near a bookmark. */
+    val text: String? = null,
+    val chapter: String? = null,
+    /** 0..1 over the whole book, for ordering. */
+    val progression: Double = 0.0,
+    val createdAt: Long,
+    val updatedAt: Long,
+)
+
+/** One stretch of active reading. Idle gaps end a session. */
+@Entity(
+    tableName = "reading_sessions",
+    indices = [Index("accountId", "startedAt"), Index("accountId", "itemId")],
+)
+data class ReadingSessionEntity(
+    @androidx.room.PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val accountId: String,
+    val itemId: String,
+    val startedAt: Long,
+    val endedAt: Long,
+    val durationMs: Long,
+    val pagesTurned: Int,
+    val startProgress: Double,
+    val endProgress: Double,
+)

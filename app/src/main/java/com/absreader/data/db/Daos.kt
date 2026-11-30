@@ -33,6 +33,7 @@ interface AccountDao {
     @Query("DELETE FROM progress WHERE accountId = :id")
     suspend fun deleteProgress(id: String)
 
+    /** Annotations and reading stats are kept: they exist only on this device and return on sign-in. */
     @androidx.room.Transaction
     suspend fun deleteAccountAndData(id: String) {
         deleteProgress(id)
@@ -141,4 +142,58 @@ interface ProgressDao {
         """
     )
     suspend fun markPushed(accountId: String, itemId: String, pushedLocalUpdatedAt: Long, remoteUpdatedAt: Long)
+}
+
+@Dao
+interface AnnotationDao {
+    @Query("SELECT * FROM annotations WHERE accountId = :accountId AND itemId = :itemId ORDER BY progression, createdAt")
+    fun observe(accountId: String, itemId: String): Flow<List<AnnotationEntity>>
+
+    @Query("SELECT * FROM annotations WHERE accountId = :accountId AND itemId = :itemId ORDER BY progression, createdAt")
+    suspend fun getAll(accountId: String, itemId: String): List<AnnotationEntity>
+
+    @Query("SELECT * FROM annotations WHERE id = :id")
+    suspend fun get(id: Long): AnnotationEntity?
+
+    @Insert
+    suspend fun insert(annotation: AnnotationEntity): Long
+
+    @Insert
+    suspend fun insertAll(annotations: List<AnnotationEntity>)
+
+    @androidx.room.Update
+    suspend fun update(annotation: AnnotationEntity)
+
+    @Query("DELETE FROM annotations WHERE id = :id")
+    suspend fun delete(id: Long)
+
+    @Query("SELECT COUNT(*) FROM annotations WHERE accountId = :accountId AND type = :type")
+    fun observeCount(accountId: String, type: AnnotationType): Flow<Int>
+}
+
+/** Reading time per day (local midnight-based key computed by the caller). */
+data class DailyReading(val day: Long, val durationMs: Long)
+
+data class BookReading(val itemId: String, val title: String?, val durationMs: Long, val lastReadAt: Long)
+
+@Dao
+interface ReadingSessionDao {
+    @Insert
+    suspend fun insert(session: ReadingSessionEntity): Long
+
+    @Query("SELECT * FROM reading_sessions WHERE accountId = :accountId ORDER BY startedAt")
+    fun observeAll(accountId: String): Flow<List<ReadingSessionEntity>>
+
+    @Query(
+        """
+        SELECT s.itemId AS itemId, b.title AS title, SUM(s.durationMs) AS durationMs, MAX(s.endedAt) AS lastReadAt
+        FROM reading_sessions s LEFT JOIN books b ON b.accountId = s.accountId AND b.itemId = s.itemId
+        WHERE s.accountId = :accountId
+        GROUP BY s.itemId ORDER BY lastReadAt DESC
+        """
+    )
+    fun observePerBook(accountId: String): Flow<List<BookReading>>
+
+    @Query("SELECT COALESCE(SUM(durationMs), 0) FROM reading_sessions WHERE accountId = :accountId AND itemId = :itemId")
+    fun observeBookTime(accountId: String, itemId: String): Flow<Long>
 }

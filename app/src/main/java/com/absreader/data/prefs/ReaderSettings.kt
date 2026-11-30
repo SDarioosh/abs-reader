@@ -27,6 +27,8 @@ data class ReaderSettings(
     val volumeKeysTurnPages: Boolean = true,
     val tapEdgesTurnPages: Boolean = true,
     val immersive: Boolean = true,
+    val ttsSpeed: Double = 1.0,
+    val ttsPitch: Double = 1.0,
 ) {
     companion object {
         val fontFamilies = listOf(

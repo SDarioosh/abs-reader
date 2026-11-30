@@ -47,6 +47,9 @@ android {
         unitTests.isIncludeAndroidResources = true
     }
 
+    // Room's exported schemas, read by the Robolectric migration test (debug builds only).
+    sourceSets["debug"].assets.directories.add("$projectDir/schemas")
+
     packaging {
         resources.excludes += setOf("META-INF/{AL2.0,LGPL2.1}", "META-INF/INDEX.LIST", "META-INF/io.netty.versions.properties")
     }
@@ -99,6 +102,8 @@ dependencies {
     implementation(libs.readium.streamer)
     implementation(libs.readium.navigator)
     implementation(libs.readium.adapter.pdfium)
+    implementation(libs.readium.navigator.media.tts)
+    implementation(libs.media3.session)
 
     coreLibraryDesugaring(libs.desugar.jdk.libs)
 
@@ -106,4 +111,5 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.ktor.client.mock)
     testImplementation(libs.robolectric)
+    testImplementation(libs.room.testing)
 }

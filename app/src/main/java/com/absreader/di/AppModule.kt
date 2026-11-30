@@ -78,4 +78,6 @@ object AppModule {
     @Provides fun accountDao(db: AppDatabase): AccountDao = db.accountDao()
     @Provides fun bookDao(db: AppDatabase): BookDao = db.bookDao()
     @Provides fun progressDao(db: AppDatabase): ProgressDao = db.progressDao()
+    @Provides fun annotationDao(db: AppDatabase): com.absreader.data.db.AnnotationDao = db.annotationDao()
+    @Provides fun readingSessionDao(db: AppDatabase): com.absreader.data.db.ReadingSessionDao = db.readingSessionDao()
 }

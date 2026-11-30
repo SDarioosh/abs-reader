@@ -57,12 +57,20 @@ object NavigatorFactories {
     const val TAG = "navigator"
 
     @OptIn(ExperimentalReadiumApi::class)
-    fun fragmentFactory(context: Context, session: ReaderSession, settings: ReaderSettings): FragmentFactory {
+    fun fragmentFactory(
+        context: Context,
+        session: ReaderSession,
+        settings: ReaderSettings,
+        selectionCallback: android.view.ActionMode.Callback? = null,
+    ): FragmentFactory {
         val appContext = context.applicationContext
         return when (session.format) {
             BookFormat.Epub -> EpubNavigatorFactory(session.publication).createFragmentFactory(
                 initialLocator = session.lastLocator,
                 initialPreferences = settings.toEpubPreferences(),
+                configuration = EpubNavigatorFragment.Configuration().apply {
+                    selectionActionModeCallback = selectionCallback
+                },
                 listener = object : EpubNavigatorFragment.Listener {
                     override fun onExternalLinkActivated(url: AbsoluteUrl) {
                         runCatching {

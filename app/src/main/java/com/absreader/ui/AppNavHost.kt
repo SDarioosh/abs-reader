@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
 import androidx.compose.material.icons.outlined.DownloadForOffline
+import androidx.compose.material.icons.outlined.Insights
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -29,6 +30,7 @@ import com.absreader.feature.library.FilteredBooksScreen
 import com.absreader.feature.library.LibraryScreen
 import com.absreader.feature.login.LoginScreen
 import com.absreader.feature.settings.SettingsScreen
+import com.absreader.feature.stats.StatsScreen
 import com.absreader.reader.ReaderActivity
 import kotlinx.serialization.Serializable
 
@@ -84,6 +86,7 @@ fun AppNavHost(startSignedIn: Boolean, nav: NavHostController = rememberNavContr
 private enum class Tab(val label: String, val icon: ImageVector) {
     Library("Library", Icons.AutoMirrored.Outlined.LibraryBooks),
     Downloads("Downloads", Icons.Outlined.DownloadForOffline),
+    Stats("Stats", Icons.Outlined.Insights),
     Settings("Settings", Icons.Outlined.Settings),
 }
 
@@ -114,6 +117,7 @@ private fun HomeScreen(
         when (Tab.entries[tab]) {
             Tab.Library -> LibraryScreen(openBook, openFiltered, readBook, modifier)
             Tab.Downloads -> DownloadsScreen(openBook, readBook, modifier)
+            Tab.Stats -> StatsScreen(openBook, modifier)
             Tab.Settings -> SettingsScreen(addAccount, onSignedOut, modifier)
         }
     }
