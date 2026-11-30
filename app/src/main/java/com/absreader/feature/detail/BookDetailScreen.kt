@@ -95,12 +95,47 @@ class BookDetailViewModel @Inject constructor(
     private val progress: ProgressRepository,
     private val downloads: Downloads,
     private val sessions: com.absreader.data.db.ReadingSessionDao,
+    private val trackers: com.absreader.trackers.TrackerRepository,
+    private val trackerSync: com.absreader.trackers.TrackerSyncScheduler,
 ) : ViewModel() {
+
     private val remote = MutableStateFlow<Triple<Boolean, String?, AbsLibraryItem?>>(Triple(true, null, null))
     private val itemId = MutableStateFlow<String?>(null)
     private val _openReader = MutableSharedFlow<String>(extraBufferCapacity = 1)
     val openReader: SharedFlow<String> = _openReader
     private var readAfterDownload = false
+
+    private val connectedTrackers = MutableStateFlow<List<com.absreader.trackers.TrackerId>>(emptyList())
+
+    /** Connected trackers with this book's link (if any). */
+    val trackerUi: StateFlow<List<TrackerUi>> = itemId.flatMapLatest { id ->
+        val account = accounts.activeAccount.value
+        if (id == null || account == null) flowOf(emptyList())
+        else combine(connectedTrackers, trackers.observeLinks(account.id, id)) { connected, links ->
+            connected.map { t -> TrackerUi(t, links.firstOrNull { it.tracker == t.name }) }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    suspend fun searchTracker(id: com.absreader.trackers.TrackerId, query: String): Result<List<com.absreader.trackers.TrackerBook>> =
+        runCatching { trackers.search(id, query) }
+
+    fun linkTracker(id: com.absreader.trackers.TrackerId, book: com.absreader.trackers.TrackerBook) {
+        val account = accounts.activeAccount.value ?: return
+        val item = itemId.value ?: return
+        viewModelScope.launch { trackers.link(account.id, item, id, book) }
+    }
+
+    fun unlinkTracker(id: com.absreader.trackers.TrackerId) {
+        val account = accounts.activeAccount.value ?: return
+        val item = itemId.value ?: return
+        viewModelScope.launch { trackers.unlink(account.id, item, id) }
+    }
+
+    fun toggleTracker(link: com.absreader.data.db.TrackerLinkEntity, enabled: Boolean) {
+        viewModelScope.launch { trackers.setEnabled(link, enabled) }
+    }
+
+    fun syncTrackers() = trackerSync.schedule(delaySeconds = 0, force = true)
 
     val state: StateFlow<BookDetailState> = itemId.flatMapLatest { id ->
         val account = accounts.activeAccount.value
@@ -119,6 +154,7 @@ class BookDetailViewModel @Inject constructor(
     fun load(id: String) {
         if (itemId.value == id) return
         itemId.value = id
+        viewModelScope.launch { connectedTrackers.value = trackers.connected().map { it.id } }
         viewModelScope.launch {
             val (account, client) = accounts.activeClient() ?: return@launch
             try {
@@ -300,6 +336,17 @@ private fun DetailContent(
         metadata?.genres?.takeIf { it.isNotEmpty() }?.let {
             Text(it.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
         }
+
+        val trackerUi by viewModel.trackerUi.collectAsStateWithLifecycle()
+        TrackerSection(
+            trackers = trackerUi,
+            defaultQuery = metadata?.isbn ?: listOfNotNull(state.title, metadata?.displayAuthor).joinToString(" "),
+            search = viewModel::searchTracker,
+            onLink = viewModel::linkTracker,
+            onUnlink = viewModel::unlinkTracker,
+            onToggle = viewModel::toggleTracker,
+            onSync = viewModel::syncTrackers,
+        )
     }
 }
 

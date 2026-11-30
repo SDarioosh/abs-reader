@@ -14,7 +14,7 @@ Rendering is done by the [Readium Kotlin Toolkit](https://github.com/readium/kot
 | 2. Reader core: EPUB, PDF, CBZ, reader settings, local progress | Done |
 | 3. ABS progress sync: two-way, offline queue, epub.js CFI interop, live updates | Done |
 | 4. Full reader: highlights, notes, bookmarks, search, TTS, dictionary, stats | Done |
-| 5. Trackers: Hardcover, then Goodreads (opt-in, best effort) | Planned |
+| 5. Trackers: Hardcover, then Goodreads (opt-in, best effort) | Done |
 | 6. Polish: widget, accessibility, release builds, F-Droid metadata | Planned |
 
 ## Features so far
@@ -50,6 +50,33 @@ Rendering is done by the [Readium Kotlin Toolkit](https://github.com/readium/kot
     ABS web reader understands. Positions coming from the web reader are mapped back using the
     chapter in the CFI and ABS's progress percentage.
 
+## Reading trackers
+
+- **Hardcover:** sign in with Hardcover (OAuth). The app sets the book to Currently Reading,
+  updates the page you're on (from your percentage and the edition's page count), and marks it Read
+  when you finish. Books are matched by ISBN, or by exact title and author; you can change or remove
+  a match on the book's page.
+- **Goodreads (experimental, off by default):** Goodreads has no public API, so the app signs in to
+  the Goodreads website in a WebView and updates shelves and progress the way the site does. This
+  may be against Goodreads' terms and can break when they change their pages.
+
+Updates are batched: at most one per minute, and only when the status changes or progress moves
+by 1% or more.
+
+### Hardcover setup (once, for whoever builds the app)
+
+Hardcover requires each app to have its own OAuth client:
+
+1. Go to Hardcover's developer apps page and create an app with **Application type: Mobile,
+   desktop, or CLI**.
+2. Add the redirect URI `absreader://oauth/hardcover`, and allow the scopes `read:me:content`,
+   `read:catalog`, `read:library` and `write:library`. Turn off **Device Authorization Grant**
+   (the app doesn't use it).
+3. Put the client id in `~/.gradle/gradle.properties` as `hardcoverClientId=...` (or set the
+   `HARDCOVER_CLIENT_ID` environment variable / CI secret). It's a public identifier, not a secret.
+
+Without it, the app builds normally and Settings shows Hardcover as not set up.
+
 ## Building
 
 Requirements: JDK 17+ and the Android SDK with platform `android-37.2`.
@@ -83,6 +110,8 @@ app/src/main/java/com/absreader/
   tts/         Read-aloud controller and background media service
   lookup/      Dictionary client
   stats/       Reading-session tracking and stats
+  trackers/    Hardcover (OAuth + GraphQL) and Goodreads (website session) sync
+  net/         Per-server TLS pinning and custom headers
   download/    Offline downloads
   feature/     Compose screens: login, library, book details, downloads, stats, settings
   reader/      Readium-based reader activity and its UI

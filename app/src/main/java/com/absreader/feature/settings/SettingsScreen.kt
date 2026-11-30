@@ -45,6 +45,7 @@ import com.absreader.data.prefs.SettingsRepository
 import com.absreader.sync.ProgressSyncScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -55,8 +56,34 @@ class SettingsViewModel @Inject constructor(
     private val settings: SettingsRepository,
     private val sync: ProgressSyncScheduler,
     liveSync: com.absreader.sync.LiveSyncManager,
+    private val trackers: com.absreader.trackers.TrackerRepository,
+    private val trackerCredentials: com.absreader.trackers.TrackerCredentials,
+    private val hardcoverAuth: com.absreader.trackers.hardcover.HardcoverAuth,
+    private val trackerSync: com.absreader.trackers.TrackerSyncScheduler,
 ) : ViewModel() {
     val liveStatus = liveSync.status
+
+    data class TrackerRow(val id: com.absreader.trackers.TrackerId, val available: Boolean, val connected: Boolean, val account: String?)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val trackerRows = trackerCredentials.changes.mapLatest {
+        trackers.all.map { t -> TrackerRow(t.id, t.available, t.available && t.isConnected(), t.accountName()) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val autoMatch = trackerCredentials.autoMatch.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    fun setAutoMatch(enabled: Boolean) = viewModelScope.launch { trackerCredentials.setAutoMatch(enabled) }
+
+    fun connectHardcover(context: android.content.Context) = viewModelScope.launch {
+        val uri = hardcoverAuth.startSignIn()
+        runCatching {
+            androidx.browser.customtabs.CustomTabsIntent.Builder().build().launchUrl(context, uri)
+        }.onFailure { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri)) }
+    }
+
+    fun disconnect(id: com.absreader.trackers.TrackerId) = viewModelScope.launch { trackers.disconnect(id) }
+
+    fun syncTrackersNow() = trackerSync.schedule(delaySeconds = 0, force = true)
 
     fun headersText(account: AccountEntity): String =
         com.absreader.net.HeaderParser.format(accounts.connection(account).headers)
@@ -99,6 +126,9 @@ fun SettingsScreen(
     val dynamic by viewModel.dynamicColor.collectAsStateWithLifecycle()
     var confirmLogout by remember { mutableStateOf(false) }
     var editHeaders by remember { mutableStateOf(false) }
+    var confirmGoodreads by remember { mutableStateOf(false) }
+    val trackerRows by viewModel.trackerRows.collectAsStateWithLifecycle()
+    val autoMatch by viewModel.autoMatch.collectAsStateWithLifecycle()
     val liveStatus by viewModel.liveStatus.collectAsStateWithLifecycle()
     val scope = androidx.compose.runtime.rememberCoroutineScope()
 
@@ -178,10 +208,45 @@ fun SettingsScreen(
             HorizontalDivider()
 
             SectionHeader("Reading trackers")
-            ListItem(
-                headlineContent = { Text("Hardcover and Goodreads") },
-                supportingContent = { Text("Coming in a later version.") },
-            )
+            val context = androidx.compose.ui.platform.LocalContext.current
+            trackerRows.forEach { row ->
+                ListItem(
+                    headlineContent = { Text(row.id.displayName + if (row.id == com.absreader.trackers.TrackerId.Goodreads) " (experimental)" else "") },
+                    supportingContent = {
+                        Text(
+                            when {
+                                !row.available -> "Not set up in this build (needs a Hardcover app client id)."
+                                row.connected -> "Connected as ${row.account ?: "you"}. Progress and status update as you read."
+                                row.id == com.absreader.trackers.TrackerId.Goodreads ->
+                                    "Updates your shelves and progress through the Goodreads website. May stop working if Goodreads changes."
+                                else -> "Update your Hardcover progress and status automatically."
+                            },
+                        )
+                    },
+                    trailingContent = {
+                        if (row.available) {
+                            TextButton(onClick = {
+                                when {
+                                    row.connected -> viewModel.disconnect(row.id)
+                                    row.id == com.absreader.trackers.TrackerId.Hardcover -> viewModel.connectHardcover(context)
+                                    else -> confirmGoodreads = true
+                                }
+                            }) { Text(if (row.connected) "Disconnect" else "Connect") }
+                        }
+                    },
+                )
+            }
+            if (trackerRows.any { it.connected }) {
+                ListItem(
+                    headlineContent = { Text("Match books automatically") },
+                    supportingContent = { Text("Link books by ISBN, or by exact title and author. You can change a match on the book's page.") },
+                    trailingContent = { Switch(checked = autoMatch, onCheckedChange = viewModel::setAutoMatch) },
+                )
+                ListItem(
+                    headlineContent = { Text("Update trackers now") },
+                    modifier = Modifier.clickable { viewModel.syncTrackersNow() },
+                )
+            }
             HorizontalDivider()
 
             SectionHeader("About")
@@ -190,6 +255,28 @@ fun SettingsScreen(
                 supportingContent = { Text("Rendering by the Readium Kotlin Toolkit (BSD-3-Clause).") },
             )
         }
+    }
+
+    if (confirmGoodreads) {
+        val context = androidx.compose.ui.platform.LocalContext.current
+        AlertDialog(
+            onDismissRequest = { confirmGoodreads = false },
+            title = { Text("Connect Goodreads?") },
+            text = {
+                Text(
+                    "Goodreads has no public API, so ABS Reader signs in to the Goodreads website and updates your " +
+                        "shelves and progress the way the site does. This may be against Goodreads' terms of use, and it " +
+                        "can stop working without notice. Your Goodreads password goes only to Goodreads.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmGoodreads = false
+                    context.startActivity(android.content.Intent(context, com.absreader.trackers.goodreads.GoodreadsLoginActivity::class.java))
+                }) { Text("Continue") }
+            },
+            dismissButton = { TextButton(onClick = { confirmGoodreads = false }) { Text("Cancel") } },
+        )
     }
 
     if (editHeaders) {

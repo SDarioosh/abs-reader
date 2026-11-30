@@ -200,3 +200,24 @@ interface ReadingSessionDao {
     @Query("SELECT COALESCE(SUM(durationMs), 0) FROM reading_sessions WHERE accountId = :accountId AND itemId = :itemId")
     fun observeBookTime(accountId: String, itemId: String): Flow<Long>
 }
+
+@Dao
+interface TrackerLinkDao {
+    @Query("SELECT * FROM tracker_links WHERE accountId = :accountId AND itemId = :itemId")
+    fun observe(accountId: String, itemId: String): Flow<List<TrackerLinkEntity>>
+
+    @Query("SELECT * FROM tracker_links WHERE accountId = :accountId AND itemId = :itemId AND tracker = :tracker")
+    suspend fun get(accountId: String, itemId: String, tracker: String): TrackerLinkEntity?
+
+    @Query("SELECT * FROM tracker_links WHERE enabled = 1")
+    suspend fun getEnabled(): List<TrackerLinkEntity>
+
+    @Upsert
+    suspend fun upsert(link: TrackerLinkEntity)
+
+    @Query("DELETE FROM tracker_links WHERE accountId = :accountId AND itemId = :itemId AND tracker = :tracker")
+    suspend fun delete(accountId: String, itemId: String, tracker: String)
+
+    @Query("DELETE FROM tracker_links WHERE tracker = :tracker")
+    suspend fun deleteAllFor(tracker: String)
+}

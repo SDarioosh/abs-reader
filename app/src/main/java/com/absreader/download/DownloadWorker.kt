@@ -22,6 +22,7 @@ class DownloadWorker @AssistedInject constructor(
     private val accountDao: AccountDao,
     private val accounts: AccountRepository,
     private val books: BookRepository,
+    private val trackers: com.absreader.trackers.TrackerRepository,
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
@@ -44,6 +45,8 @@ class DownloadWorker @AssistedInject constructor(
                 }
             }
             books.markDownloaded(accountId, itemId, dest)
+            // Best effort: link the book on connected trackers while we're online anyway.
+            runCatching { trackers.autoMatch(accountId, itemId) }
             Result.success()
         } catch (e: CancellationException) {
             throw e

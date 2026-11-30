@@ -19,6 +19,12 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
+
+        // Hardcover OAuth client id ("Mobile, desktop, or CLI" app with redirect URI
+        // absreader://oauth/hardcover). Public by design (PKCE, no secret). Set it in
+        // ~/.gradle/gradle.properties or the HARDCOVER_CLIENT_ID environment variable.
+        val hardcoverClientId = (findProperty("hardcoverClientId") as String?) ?: System.getenv("HARDCOVER_CLIENT_ID") ?: ""
+        buildConfigField("String", "HARDCOVER_CLIENT_ID", "\"$hardcoverClientId\"")
     }
 
     buildTypes {
@@ -109,6 +115,7 @@ dependencies {
         exclude(group = "org.json", module = "json")
     }
     implementation(libs.androidx.lifecycle.process)
+    implementation(libs.androidx.browser)
 
     coreLibraryDesugaring(libs.desugar.jdk.libs)
 

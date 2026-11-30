@@ -62,6 +62,7 @@ class ReaderViewModel @Inject constructor(
     val tts: com.absreader.tts.TtsController,
     private val dictionary: com.absreader.lookup.DictionaryClient,
     private val liveSync: com.absreader.sync.LiveSyncManager,
+    private val trackers: com.absreader.trackers.TrackerRepository,
 ) : ViewModel() {
     private val itemId: String = checkNotNull(savedState[ReaderActivity.EXTRA_ITEM_ID])
 
@@ -340,6 +341,7 @@ class ReaderViewModel @Inject constructor(
             }
             sessions.set(session)
             books.markOpened(account.id, itemId)
+            viewModelScope.launch { runCatching { trackers.autoMatch(account.id, itemId) } }
             _state.value = ReaderState.Ready(session)
         } catch (e: CancellationException) {
             throw e

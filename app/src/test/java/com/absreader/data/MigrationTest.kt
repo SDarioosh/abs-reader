@@ -55,7 +55,19 @@ class MigrationTest {
         }
     }
 
+    @Test fun `v3 to v4 adds tracker links`() {
+        helper.createDatabase(DB4, 3).close()
+        helper.runMigrationsAndValidate(DB4, 4, true).use { db ->
+            db.execSQL(
+                """INSERT INTO tracker_links (accountId, itemId, tracker, remoteBookId, title, enabled, matchedAutomatically)
+                   VALUES ('a', 'i', 'Hardcover', '427578', 'Dune', 1, 0)"""
+            )
+            db.query("SELECT title FROM tracker_links").use { c -> c.moveToFirst(); assertEquals("Dune", c.getString(0)) }
+        }
+    }
+
     private companion object {
+        const val DB4 = "migration-test-4"
         const val DB3 = "migration-test-3"
         const val DB = "migration-test"
     }
