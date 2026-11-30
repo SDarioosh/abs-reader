@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
@@ -190,6 +192,8 @@ fun ReaderOverlay(
                     ) {
                         BottomBar(
                             session, locator, onGo,
+                            onPrevious = { (navigator as? org.readium.r2.navigator.OverflowableNavigator)?.goBackward(animated = true) },
+                            onNext = { (navigator as? org.readium.r2.navigator.OverflowableNavigator)?.goForward(animated = true) },
                             showListen = isEpub && !ttsHere,
                             onListen = { actions.startTts(); onHideChrome() },
                             modifier = Modifier.background(chromeColor),
@@ -265,6 +269,8 @@ private fun BottomBar(
     session: ReaderSession,
     locator: Locator?,
     onGo: (Locator) -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
     showListen: Boolean,
     onListen: () -> Unit,
     modifier: Modifier,
@@ -295,10 +301,18 @@ private fun BottomBar(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
             val shown = if (dragging) sliderValue.toInt() else current
             val percent = ((positions.getOrNull(shown)?.locations?.totalProgression ?: locator?.locations?.totalProgression ?: 0.0) * 100).toInt()
+            // Page buttons, so the book can be read without tap zones (e.g. with TalkBack).
+            IconButton(onClick = onPrevious) {
+                Icon(androidx.compose.material.icons.Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Previous page")
+            }
             Text(
                 if (positions.isNotEmpty()) "Page ${shown + 1} of ${positions.size} · $percent%" else "$percent%",
                 style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f),
             )
+            IconButton(onClick = onNext) {
+                Icon(androidx.compose.material.icons.Icons.AutoMirrored.Filled.KeyboardArrowRight, "Next page")
+            }
             if (showListen) {
                 FilledTonalButton(onClick = onListen) {
                     Icon(Icons.Filled.Headphones, null)

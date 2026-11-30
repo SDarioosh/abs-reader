@@ -17,14 +17,33 @@ android {
         applicationId = "com.absreader"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 5
+        versionName = "0.5.0"
 
         // Hardcover OAuth client id ("Mobile, desktop, or CLI" app with redirect URI
         // absreader://oauth/hardcover). Public by design (PKCE, no secret). Set it in
         // ~/.gradle/gradle.properties or the HARDCOVER_CLIENT_ID environment variable.
         val hardcoverClientId = (findProperty("hardcoverClientId") as String?) ?: System.getenv("HARDCOVER_CLIENT_ID") ?: ""
         buildConfigField("String", "HARDCOVER_CLIENT_ID", "\"$hardcoverClientId\"")
+    }
+
+    // Release signing comes from Gradle properties or environment variables, never the repo:
+    //   absReaderKeystore / ABS_READER_KEYSTORE              path to the .jks file
+    //   absReaderKeystorePassword / ABS_READER_KEYSTORE_PASSWORD
+    //   absReaderKeyAlias / ABS_READER_KEY_ALIAS
+    //   absReaderKeyPassword / ABS_READER_KEY_PASSWORD
+    fun signingValue(property: String, env: String): String? =
+        (findProperty(property) as String?)?.takeIf { it.isNotBlank() } ?: System.getenv(env)?.takeIf { it.isNotBlank() }
+    val keystorePath = signingValue("absReaderKeystore", "ABS_READER_KEYSTORE")
+    signingConfigs {
+        if (keystorePath != null) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = signingValue("absReaderKeystorePassword", "ABS_READER_KEYSTORE_PASSWORD")
+                keyAlias = signingValue("absReaderKeyAlias", "ABS_READER_KEY_ALIAS")
+                keyPassword = signingValue("absReaderKeyPassword", "ABS_READER_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
@@ -35,6 +54,8 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // Unsigned when no keystore is configured (e.g. pull request builds).
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 
@@ -80,6 +101,7 @@ dependencies {
     implementation(libs.compose.material3)
     implementation(libs.compose.material.icons)
     debugImplementation(libs.compose.ui.tooling)
+    debugImplementation(libs.compose.ui.test.manifest)
 
     implementation(libs.room.runtime)
     implementation(libs.room.ktx)
@@ -116,6 +138,8 @@ dependencies {
     }
     implementation(libs.androidx.lifecycle.process)
     implementation(libs.androidx.browser)
+    implementation(libs.glance.appwidget)
+    implementation(libs.glance.material3)
 
     coreLibraryDesugaring(libs.desugar.jdk.libs)
 
@@ -128,4 +152,6 @@ dependencies {
     testImplementation(libs.okhttp.tls)
     // The real org.json: plain JVM tests otherwise get Android's throwing stubs (socket.io parses JSON).
     testImplementation(libs.org.json)
+    testImplementation(platform(libs.compose.bom))
+    testImplementation(libs.compose.ui.test.junit4)
 }

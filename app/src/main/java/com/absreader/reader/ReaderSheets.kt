@@ -69,6 +69,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.absreader.data.db.AnnotationEntity
 import com.absreader.data.db.AnnotationType
@@ -216,13 +219,14 @@ fun AnnotationEditor(
         annotation.text?.let { Text("“$it”", style = MaterialTheme.typography.bodyMedium, maxLines = 6, overflow = TextOverflow.Ellipsis) }
         if (annotation.type == AnnotationType.Highlight) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Annotations.highlightColors.forEach { c ->
+                Annotations.highlightColors.forEachIndexed { i, c ->
                     Box(
                         Modifier
-                            .size(36.dp)
+                            .size(40.dp)
                             .background(Color(c), CircleShape)
                             .border(if (c == color) 3.dp else 0.dp, MaterialTheme.colorScheme.primary, CircleShape)
-                            .clickable { color = c },
+                            .selectable(selected = c == color, role = androidx.compose.ui.semantics.Role.RadioButton) { color = c }
+                            .semantics { contentDescription = "${Annotations.highlightColorNames[i]} highlight" },
                     )
                 }
             }
@@ -414,7 +418,7 @@ fun TtsSettingsSheet(
             Icon(Icons.Outlined.Bedtime, null)
             Text("  Sleep timer", style = MaterialTheme.typography.titleSmall)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(selected = state.sleepTimer == SleepTimer.Off, onClick = { onTimer(SleepTimer.Off) }, label = { Text("Off") })
             listOf(15, 30, 60).forEach { minutes ->
                 FilterChip(

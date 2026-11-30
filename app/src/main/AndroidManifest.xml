@@ -57,6 +57,18 @@
             android:exported="false"
             android:label="Sign in to Goodreads" />
 
+        <receiver
+            android:name=".widget.ContinueReadingWidgetReceiver"
+            android:exported="true"
+            android:label="Continue reading">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/continue_reading_widget" />
+        </receiver>
+
         <service
             android:name=".tts.TtsService"
             android:exported="true"

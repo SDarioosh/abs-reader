@@ -34,6 +34,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.absreader.data.prefs.ReaderSettings
 import com.absreader.data.prefs.ReaderTextAlign
@@ -62,7 +65,10 @@ fun ReaderSettingsSheet(settings: ReaderSettings, update: ((ReaderSettings) -> R
                                 BorderStroke(if (selected) 3.dp else 1.dp, if (selected) MaterialTheme.colorScheme.primary else Color.Gray),
                                 CircleShape,
                             )
-                            .clickable { update { it.copy(theme = theme) } },
+                            .selectable(selected = selected, role = androidx.compose.ui.semantics.Role.RadioButton) {
+                                update { it.copy(theme = theme) }
+                            }
+                            .semantics { contentDescription = "${theme.name} theme" },
                     )
                     Text(theme.name, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 4.dp))
                 }
@@ -85,7 +91,7 @@ fun ReaderSettingsSheet(settings: ReaderSettings, update: ((ReaderSettings) -> R
         }
 
         Label("Font")
-        Row(
+        androidx.compose.foundation.layout.FlowRow(
             Modifier.padding(horizontal = 24.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {

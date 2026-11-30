@@ -1,0 +1,33 @@
+ABS Reader is an ebook reader for your own Audiobookshelf server. Browse your libraries, download books for offline reading, and pick up where you left off on any device, including the Audiobookshelf web reader.
+
+<b>Your library</b>
+• Sign in to one or more Audiobookshelf servers, including self-signed and proxy-protected ones
+• Browse by title, author or series, search, and see what you're in the middle of
+• Download EPUB, PDF and CBZ files to read offline
+
+<b>Reading</b>
+• Paged or scrolling layout, light, sepia, dark and black themes
+• Font, size, margins, line spacing, alignment and hyphenation
+• Table of contents, page slider, pages left in chapter
+• Turn pages by tapping the edges or with the volume keys
+
+<b>Notes and lookup</b>
+• Highlights in five colors, notes and bookmarks
+• Share your notes as Markdown, or back them up and restore them
+• Search inside the book
+• Look up words in the dictionary, on Wikipedia or in your translation app
+
+<b>Listen</b>
+• Read aloud with your device's voices, with the page following along
+• Keeps playing with the screen off, with lock-screen controls and a sleep timer
+
+<b>Stay in sync</b>
+• Reading progress syncs with Audiobookshelf, live while the app is open
+• Optional Hardcover sync for status and progress
+• Optional, experimental Goodreads sync
+
+<b>Stats</b>
+• Reading time, streaks, a seven-day chart and time per book
+• A home-screen widget to jump back into your current book
+
+Audiobookshelf is a separate open-source project; this app is not affiliated with it. You need your own Audiobookshelf server.

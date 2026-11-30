@@ -10,3 +10,6 @@
 -keep class org.readium.** { *; }
 -keep class com.shockwave.pdfium.** { *; }
 -dontwarn org.slf4j.**
+# socket.io / engine.io client (live progress updates)
+-keep class io.socket.** { *; }
+-dontwarn io.socket.**

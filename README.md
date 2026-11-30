@@ -15,7 +15,7 @@ Rendering is done by the [Readium Kotlin Toolkit](https://github.com/readium/kot
 | 3. ABS progress sync: two-way, offline queue, epub.js CFI interop, live updates | Done |
 | 4. Full reader: highlights, notes, bookmarks, search, TTS, dictionary, stats | Done |
 | 5. Trackers: Hardcover, then Goodreads (opt-in, best effort) | Done |
-| 6. Polish: widget, accessibility, release builds, F-Droid metadata | Planned |
+| 6. Polish: widget, accessibility, release builds, F-Droid metadata | Done |
 
 ## Features so far
 
@@ -40,6 +40,10 @@ Rendering is done by the [Readium Kotlin Toolkit](https://github.com/readium/kot
   (15/30/60 minutes or end of chapter).
 - Reading stats: time today, streaks, last seven days, time per book, books finished. Idle time is
   not counted.
+- "Continue reading" home-screen widget: your current book (or three on a wide widget) with cover
+  and progress; tap to open it in the reader.
+- Accessibility: one spoken description per book tile, labelled theme and color swatches, and
+  previous/next page buttons in the reader for TalkBack users.
 - Progress sync with Audiobookshelf:
   - Every page turn is saved locally first, then pushed in the background (WorkManager), so
     reading offline is safe.
@@ -87,6 +91,39 @@ Requirements: JDK 17+ and the Android SDK with platform `android-37.2`.
 
 The APK is written to `app/build/outputs/apk/debug/`.
 
+## Releasing
+
+Release builds are signed from Gradle properties or environment variables, never from the repo:
+`absReaderKeystore` / `ABS_READER_KEYSTORE`, `absReaderKeystorePassword` /
+`ABS_READER_KEYSTORE_PASSWORD`, `absReaderKeyAlias` / `ABS_READER_KEY_ALIAS`,
+`absReaderKeyPassword` / `ABS_READER_KEY_PASSWORD`. Without them the release APK is unsigned.
+
+To publish from GitHub, add these repository secrets: `ABS_READER_KEYSTORE_BASE64` (the keystore,
+base64-encoded), `ABS_READER_KEYSTORE_PASSWORD`, `ABS_READER_KEY_ALIAS`, `ABS_READER_KEY_PASSWORD`,
+and optionally `HARDCOVER_CLIENT_ID`. Then push a tag:
+
+```bash
+git tag v0.5.0
+```
+
+```bash
+git push origin v0.5.0
+```
+
+The Release workflow runs the tests, builds the signed APK and attaches it to a GitHub release,
+using `fastlane/metadata/android/en-US/changelogs/<versionCode>.txt` as the notes.
+
+Store and F-Droid listing text, the icon and screenshots are in `fastlane/metadata/android/en-US/`.
+F-Droid also requires an open-source license, which this repository doesn't have yet.
+
+## Screenshots
+
+`fastlane/.../phoneScreenshots` are rendered on the JVM with Robolectric, no device needed:
+
+```bash
+SCREENSHOTS_DIR=/tmp/shots ./gradlew :app:testDebugUnitTest --tests '*Screenshots*'
+```
+
 ## Tests
 
 ```bash
@@ -112,6 +149,7 @@ app/src/main/java/com/absreader/
   stats/       Reading-session tracking and stats
   trackers/    Hardcover (OAuth + GraphQL) and Goodreads (website session) sync
   net/         Per-server TLS pinning and custom headers
+  widget/      Continue-reading home-screen widget
   download/    Offline downloads
   feature/     Compose screens: login, library, book details, downloads, stats, settings
   reader/      Readium-based reader activity and its UI

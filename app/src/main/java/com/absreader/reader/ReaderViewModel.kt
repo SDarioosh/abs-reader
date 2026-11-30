@@ -298,6 +298,8 @@ class ReaderViewModel @Inject constructor(
 
     fun onReaderHidden() {
         tracker?.stop(System.currentTimeMillis())?.let(::saveReadingSession)
+        // Keep the home-screen widget's progress current.
+        viewModelScope.launch { com.absreader.widget.ContinueReadingWidget.refresh(app) }
     }
 
     fun onPageTurn(locator: Locator) {
@@ -413,6 +415,7 @@ data class SearchState(
 data class LookupState(val text: String, val result: com.absreader.lookup.LookupResult?)
 
 object Annotations {
+    val highlightColorNames = listOf("Yellow", "Green", "Blue", "Pink", "Purple")
     val highlightColors = listOf(0xFFFFE066.toInt(), 0xFF9BE08A.toInt(), 0xFF8EC5FF.toInt(), 0xFFFF9EC4.toInt(), 0xFFC7A3FF.toInt())
 
     /** Same page: same resource and position, or very close progression when positions are missing. */

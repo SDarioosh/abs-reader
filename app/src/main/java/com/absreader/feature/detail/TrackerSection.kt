@@ -53,6 +53,7 @@ fun TrackerSection(
 ) {
     if (trackers.isEmpty()) return
     var matching by remember { mutableStateOf<TrackerId?>(null) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Text("Reading trackers", style = MaterialTheme.typography.titleMedium)
     trackers.forEach { t ->
         Card(Modifier.fillMaxWidth()) {
@@ -74,7 +75,9 @@ fun TrackerSection(
                         when {
                             !link.enabled -> "Not syncing this book."
                             link.lastError != null -> link.lastError
-                            link.lastSyncedAt != null -> "Updated " + DateUtils.getRelativeTimeSpanString(link.lastSyncedAt) +
+                            link.lastSyncedAt != null -> "Updated " + DateUtils.getRelativeTimeSpanString(
+                                link.lastSyncedAt, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS,
+                            ).toString().replaceFirstChar { it.lowercase() } +
                                 (link.lastPushedProgress?.let { " · ${(it * 100).toInt()}%" } ?: "")
                             else -> "Will update the next time your progress changes."
                         },
@@ -89,6 +92,7 @@ fun TrackerSection(
                 }
             }
         }
+    }
     }
     matching?.let { id ->
         MatchDialog(id, defaultQuery, search, onDismiss = { matching = null }, onPick = { onLink(id, it); matching = null })

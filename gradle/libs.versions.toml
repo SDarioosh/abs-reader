@@ -36,6 +36,8 @@ compose-ui = { module = "androidx.compose.ui:ui" }
 compose-ui-tooling = { module = "androidx.compose.ui:ui-tooling" }
 compose-ui-tooling-preview = { module = "androidx.compose.ui:ui-tooling-preview" }
 compose-material3 = { module = "androidx.compose.material3:material3" }
+compose-ui-test-junit4 = { module = "androidx.compose.ui:ui-test-junit4" }
+compose-ui-test-manifest = { module = "androidx.compose.ui:ui-test-manifest" }
 compose-material-icons = { module = "androidx.compose.material:material-icons-extended" }
 room-runtime = { module = "androidx.room:room-runtime", version.ref = "room" }
 room-ktx = { module = "androidx.room:room-ktx", version.ref = "room" }
@@ -64,6 +66,8 @@ readium-adapter-pdfium = { module = "org.readium.kotlin-toolkit:readium-adapter-
 readium-navigator-media-tts = { module = "org.readium.kotlin-toolkit:readium-navigator-media-tts", version.ref = "readium" }
 socketio-client = { module = "io.socket:socket.io-client", version = "2.1.2" }
 androidx-lifecycle-process = { module = "androidx.lifecycle:lifecycle-process", version.ref = "lifecycle" }
+glance-appwidget = { module = "androidx.glance:glance-appwidget", version = "1.2.0" }
+glance-material3 = { module = "androidx.glance:glance-material3", version = "1.2.0" }
 androidx-browser = { module = "androidx.browser:browser", version = "1.10.0" }
 media3-session = { module = "androidx.media3:media3-session", version = "1.11.0" }
 desugar-jdk-libs = { module = "com.android.tools:desugar_jdk_libs", version.ref = "desugar" }
