@@ -12,7 +12,7 @@ Rendering is done by the [Readium Kotlin Toolkit](https://github.com/readium/kot
 |---|---|
 | 1. Skeleton: login, library browsing, downloads, CI | Done |
 | 2. Reader core: EPUB, PDF, CBZ, reader settings, local progress | Done |
-| 3. ABS progress sync: two-way, offline queue, epub.js CFI interop | Mostly done (live socket updates to come) |
+| 3. ABS progress sync: two-way, offline queue, epub.js CFI interop, live updates | Done |
 | 4. Full reader: highlights, notes, bookmarks, search, TTS, dictionary, stats | Done |
 | 5. Trackers: Hardcover, then Goodreads (opt-in, best effort) | Planned |
 | 6. Polish: widget, accessibility, release builds, F-Droid metadata | Planned |
@@ -21,6 +21,10 @@ Rendering is done by the [Readium Kotlin Toolkit](https://github.com/readium/kot
 
 - Sign in to one or more Audiobookshelf servers (supports the ABS 2.26+ access/refresh tokens
   and older long-lived tokens). Tokens are encrypted with the Android Keystore.
+- Self-signed servers: the app shows the certificate's fingerprint and, if you approve, trusts
+  exactly that certificate for that server. Custom headers (for Cloudflare Access or other
+  authenticating proxies) can be set at sign-in or later in Settings; they're stored encrypted.
+  Servers under a sub-path (`https://host/audiobookshelf`) work.
 - Browse book libraries by title, author or series; search; sort; continue-reading shelf.
 - Download EPUB, PDF and CBZ files for offline reading.
 - Reader: paged or scrolling, light/sepia/dark/black themes, font, size, margins, line spacing,
@@ -40,6 +44,8 @@ Rendering is done by the [Readium Kotlin Toolkit](https://github.com/readium/kot
   - Every page turn is saved locally first, then pushed in the background (WorkManager), so
     reading offline is safe.
   - On open, the app fetches the server's position; whichever change is newest wins.
+  - While the app is open it keeps a live socket to the server, so a position saved on another
+    device arrives within seconds. If you're reading that book, the reader offers to jump there.
   - EPUB positions are written as epub.js CFIs (chapter plus first visible element), which the
     ABS web reader understands. Positions coming from the web reader are mapped back using the
     chapter in the CFI and ABS's progress percentage.

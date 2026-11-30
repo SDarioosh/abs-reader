@@ -121,6 +121,18 @@ fun ReaderOverlay(
             val snackbar = remember { SnackbarHostState() }
             LaunchedEffect(Unit) { viewModel.messages.collect { snackbar.showSnackbar(it) } }
             LaunchedEffect(ttsState.error) { ttsState.error?.let { snackbar.showSnackbar(it) } }
+            val remoteJump by viewModel.remoteJump.collectAsStateWithLifecycle()
+            LaunchedEffect(remoteJump) {
+                val jump = remoteJump ?: return@LaunchedEffect
+                val result = snackbar.showSnackbar(
+                    message = "Read to ${(jump.progress * 100).toInt()}% on another device",
+                    actionLabel = "Go there",
+                    withDismissAction = true,
+                    duration = androidx.compose.material3.SnackbarDuration.Long,
+                )
+                if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) onGo(jump.locator)
+                viewModel.dismissRemoteJump()
+            }
 
             val chromeColor = MaterialTheme.colorScheme.surfaceContainer
             val bookmarked = viewModel.bookmarkAt(locator) != null

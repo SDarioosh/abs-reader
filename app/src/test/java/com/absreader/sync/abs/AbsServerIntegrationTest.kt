@@ -94,6 +94,55 @@ class AbsServerIntegrationTest {
         assertEquals(ProgressMerge.Decision.AcknowledgeOnly, ProgressMerge.decide(local, remote.copy(lastUpdate = pushedAt + 5)))
     }
 
+    @Test fun `live socket delivers progress changes from other devices`() = runTest {
+        val (client, tokens) = signIn()
+        val item = firstEbook(client)
+        val authenticated = java.util.concurrent.CountDownLatch(1)
+        val received = java.util.concurrent.LinkedBlockingQueue<AbsMediaProgress>()
+        val socket = AbsSocket(
+            AbsClient.normalizeServerUrl(url!!), okhttp3.OkHttpClient(), json,
+            token = { tokens.access },
+            listener = object : AbsSocket.Listener {
+                override fun onAuthenticated() = authenticated.countDown()
+                override fun onAuthFailed() = Unit
+                override fun onProgress(progress: AbsMediaProgress) { received.add(progress) }
+                override fun onDisconnected() = Unit
+                override fun onError(message: String) { println("socket error: $message") }
+            },
+        )
+        try {
+            socket.connect()
+            assertTrue("socket didn't authenticate", authenticated.await(15, java.util.concurrent.TimeUnit.SECONDS))
+            val cfi = EbookLocationCodec.buildCfi(3)
+            client.updateProgress(item.id, AbsProgressUpdate(cfi, 0.6789, false))
+            val event = generateSequence { received.poll(15, java.util.concurrent.TimeUnit.SECONDS) }
+                .first { it.libraryItemId == item.id && it.ebookLocation == cfi }
+            assertEquals(0.6789, event.ebookProgress!!, 1e-6)
+        } finally {
+            socket.close()
+        }
+    }
+
+    @Test fun `socket rejects a bad token`() = runTest {
+        val failed = java.util.concurrent.CountDownLatch(1)
+        val socket = AbsSocket(
+            AbsClient.normalizeServerUrl(url!!), okhttp3.OkHttpClient(), json,
+            token = { "not-a-token" },
+            listener = object : AbsSocket.Listener {
+                override fun onAuthenticated() = Unit
+                override fun onAuthFailed() = failed.countDown()
+                override fun onProgress(progress: AbsMediaProgress) = Unit
+                override fun onDisconnected() = Unit
+            },
+        )
+        try {
+            socket.connect()
+            assertTrue("expected auth_failed", failed.await(15, java.util.concurrent.TimeUnit.SECONDS))
+        } finally {
+            socket.close()
+        }
+    }
+
     @Test fun `expired access token is refreshed`() = runTest {
         val (_, tokens) = signIn()
         assumeTrue("server didn't issue a refresh token (ABS < 2.26)", tokens.refresh != null)

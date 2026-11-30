@@ -15,6 +15,10 @@ data class AccountEntity(
     val defaultLibraryId: String?,
     val serverVersion: String?,
     val createdAt: Long,
+    /** SHA-256 of a self-signed certificate the user approved. */
+    val trustedCertSha256: String? = null,
+    /** Encrypted JSON object of extra request headers. */
+    val headersEnc: String? = null,
 )
 
 @Entity(

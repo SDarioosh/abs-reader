@@ -62,10 +62,15 @@ readium-streamer = { module = "org.readium.kotlin-toolkit:readium-streamer", ver
 readium-navigator = { module = "org.readium.kotlin-toolkit:readium-navigator", version.ref = "readium" }
 readium-adapter-pdfium = { module = "org.readium.kotlin-toolkit:readium-adapter-pdfium", version.ref = "readium" }
 readium-navigator-media-tts = { module = "org.readium.kotlin-toolkit:readium-navigator-media-tts", version.ref = "readium" }
+socketio-client = { module = "io.socket:socket.io-client", version = "2.1.2" }
+androidx-lifecycle-process = { module = "androidx.lifecycle:lifecycle-process", version.ref = "lifecycle" }
 media3-session = { module = "androidx.media3:media3-session", version = "1.11.0" }
 desugar-jdk-libs = { module = "com.android.tools:desugar_jdk_libs", version.ref = "desugar" }
 junit = { module = "junit:junit", version.ref = "junit" }
 room-testing = { module = "androidx.room:room-testing", version.ref = "room" }
+mockwebserver = { module = "com.squareup.okhttp3:mockwebserver3", version = "5.5.1" }
+okhttp-tls = { module = "com.squareup.okhttp3:okhttp-tls", version = "5.5.1" }
+org-json = { module = "org.json:json", version = "20240303" }
 robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
 
 [plugins]

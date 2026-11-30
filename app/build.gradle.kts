@@ -104,6 +104,11 @@ dependencies {
     implementation(libs.readium.adapter.pdfium)
     implementation(libs.readium.navigator.media.tts)
     implementation(libs.media3.session)
+    implementation(libs.socketio.client) {
+        // Android ships org.json.
+        exclude(group = "org.json", module = "json")
+    }
+    implementation(libs.androidx.lifecycle.process)
 
     coreLibraryDesugaring(libs.desugar.jdk.libs)
 
@@ -112,4 +117,8 @@ dependencies {
     testImplementation(libs.ktor.client.mock)
     testImplementation(libs.robolectric)
     testImplementation(libs.room.testing)
+    testImplementation(libs.mockwebserver)
+    testImplementation(libs.okhttp.tls)
+    // The real org.json: plain JVM tests otherwise get Android's throwing stubs (socket.io parses JSON).
+    testImplementation(libs.org.json)
 }

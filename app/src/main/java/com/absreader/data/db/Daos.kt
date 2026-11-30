@@ -27,6 +27,9 @@ interface AccountDao {
     @Query("DELETE FROM accounts WHERE id = :id")
     suspend fun delete(id: String)
 
+    @Query("UPDATE accounts SET headersEnc = :headersEnc WHERE id = :id")
+    suspend fun updateHeaders(id: String, headersEnc: String?)
+
     @Query("DELETE FROM books WHERE accountId = :id")
     suspend fun deleteBooks(id: String)
 

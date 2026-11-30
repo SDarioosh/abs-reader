@@ -59,16 +59,21 @@ object AppModule {
 
     @Provides
     @Singleton
-    fun httpClient(okHttp: OkHttpClient, json: Json): HttpClient = HttpClient(OkHttp) {
+    fun httpClient(okHttp: OkHttpClient, json: Json): HttpClient = buildHttpClient(okHttp, json)
+
+    /** Shared Ktor setup; per-server clients use the same settings over their own OkHttp client. */
+    fun buildHttpClient(okHttp: OkHttpClient, json: Json): HttpClient = HttpClient(OkHttp) {
         engine { preconfigured = okHttp }
         install(ContentNegotiation) { json(json) }
         install(HttpTimeout) {
             connectTimeoutMillis = 15_000
             requestTimeoutMillis = 30_000
         }
-        defaultRequest { header(HttpHeaders.UserAgent, "ABSReader/${BuildConfig.VERSION_NAME} (Android)") }
+        defaultRequest { header(HttpHeaders.UserAgent, USER_AGENT) }
         expectSuccess = false
     }
+
+    val USER_AGENT = "ABSReader/${BuildConfig.VERSION_NAME} (Android)"
 
     @Provides
     @Singleton

@@ -61,6 +61,7 @@ class ReaderViewModel @Inject constructor(
     private val sessionDao: com.absreader.data.db.ReadingSessionDao,
     val tts: com.absreader.tts.TtsController,
     private val dictionary: com.absreader.lookup.DictionaryClient,
+    private val liveSync: com.absreader.sync.LiveSyncManager,
 ) : ViewModel() {
     private val itemId: String = checkNotNull(savedState[ReaderActivity.EXTRA_ITEM_ID])
 
@@ -72,6 +73,24 @@ class ReaderViewModel @Inject constructor(
 
     init {
         viewModelScope.launch { open() }
+        viewModelScope.launch {
+            liveSync.changes.collect { change ->
+                val session = ready ?: return@collect
+                if (change.accountId != session.accountId || change.itemId != session.itemId) return@collect
+                val target = LocatorResolver.initialLocator(
+                    session.publication, session.format, session.positions, progress.get(session.accountId, session.itemId),
+                ) ?: return@collect
+                _remoteJump.value = RemoteJump(target, change.progress)
+            }
+        }
+    }
+
+    /** A newer position from another device, offered to the reader. */
+    private val _remoteJump = MutableStateFlow<RemoteJump?>(null)
+    val remoteJump: StateFlow<RemoteJump?> = _remoteJump.asStateFlow()
+
+    fun dismissRemoteJump() {
+        _remoteJump.value = null
     }
 
     // --- annotations ---------------------------------------------------------------------
@@ -377,6 +396,8 @@ class ReaderViewModel @Inject constructor(
         const val MAX_SEARCH_RESULTS = 500
     }
 }
+
+data class RemoteJump(val locator: Locator, val progress: Double)
 
 data class SearchState(
     val query: String = "",

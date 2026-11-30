@@ -6,4 +6,7 @@ sealed class AbsException(message: String, cause: Throwable? = null) : Exception
     class Http(val status: Int, body: String) : AbsException("Server returned HTTP $status: ${body.take(200)}")
     class Network(cause: Throwable) : AbsException("Can't reach the server: ${cause.message}", cause)
     class InvalidServer(detail: String) : AbsException(detail)
+    /** The server's certificate isn't trusted by Android; [info] describes it so the user can decide. */
+    class UntrustedCertificate(val info: com.absreader.net.CertificateInfo, val changed: Boolean) :
+        AbsException(if (changed) "The server's certificate has changed." else "The server's certificate isn't trusted.")
 }
