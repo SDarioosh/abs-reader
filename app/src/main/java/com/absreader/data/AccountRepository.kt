@@ -1,0 +1,115 @@
+package com.absreader.data
+
+import com.absreader.data.db.AccountDao
+import com.absreader.data.db.AccountEntity
+import com.absreader.data.db.BookDao
+import com.absreader.data.prefs.SettingsRepository
+import com.absreader.data.secure.TokenCipher
+import com.absreader.di.ApplicationScope
+import com.absreader.sync.abs.AbsClient
+import com.absreader.sync.abs.AbsLoginResponse
+import com.absreader.sync.abs.AbsTokenStore
+import io.ktor.client.HttpClient
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.stateIn
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/** Auth details for image loading, which needs them synchronously. */
+data class ServerAuth(val serverUrl: String, val accessToken: String)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@Singleton
+class AccountRepository @Inject constructor(
+    private val accountDao: AccountDao,
+    private val bookDao: BookDao,
+    private val settings: SettingsRepository,
+    private val cipher: TokenCipher,
+    private val http: HttpClient,
+    @ApplicationScope scope: CoroutineScope,
+) {
+    private val clients = ConcurrentHashMap<String, AbsClient>()
+
+    val accounts: Flow<List<AccountEntity>> = accountDao.observeAll()
+
+    val activeAccount: StateFlow<AccountEntity?> = settings.activeAccountId
+        .flatMapLatest { id -> if (id == null) flowOf(null) else accountDao.observe(id) }
+        .stateIn(scope, SharingStarted.Eagerly, null)
+
+    @Volatile
+    var currentAuth: ServerAuth? = null
+        private set
+
+    init {
+        activeAccount.onEach { account ->
+            currentAuth = account?.let { ServerAuth(it.serverUrl, cipher.decrypt(it.accessTokenEnc)) }
+        }.launchIn(scope)
+    }
+
+    /** Resolves the persisted active account (waits for DataStore instead of reading the initial null). */
+    suspend fun awaitActiveAccount(): AccountEntity? {
+        val id = settings.activeAccountId.first() ?: return null
+        return accountDao.get(id)
+    }
+
+    suspend fun login(serverInput: String, username: String, password: String): AccountEntity {
+        val baseUrl = AbsClient.normalizeServerUrl(serverInput)
+        val status = AbsClient.status(http, baseUrl)
+        val response: AbsLoginResponse = AbsClient.login(http, baseUrl, username.trim(), password)
+        val user = response.user
+        val access = user.accessToken ?: user.token
+            ?: error("The server didn't return a token.")
+        val account = AccountEntity(
+            id = "$baseUrl|${user.id}",
+            serverUrl = baseUrl,
+            userId = user.id,
+            username = user.username,
+            accessTokenEnc = cipher.encrypt(access),
+            refreshTokenEnc = user.refreshToken?.let(cipher::encrypt),
+            defaultLibraryId = response.userDefaultLibraryId,
+            serverVersion = response.serverSettings?.version ?: status.serverVersion,
+            createdAt = System.currentTimeMillis(),
+        )
+        accountDao.upsert(account)
+        clients.remove(account.id)
+        settings.setActiveAccount(account.id)
+        return account
+    }
+
+    suspend fun switchTo(accountId: String) = settings.setActiveAccount(accountId)
+
+    /** Removes the account, its downloads and its local progress. */
+    suspend fun logout(account: AccountEntity) {
+        bookDao.downloadedPaths(account.id).forEach { File(it).delete() }
+        accountDao.deleteAccountAndData(account.id)
+        clients.remove(account.id)
+        val next = accountDao.observeAll().first().firstOrNull()
+        settings.setActiveAccount(next?.id)
+    }
+
+    fun client(account: AccountEntity): AbsClient = clients.getOrPut(account.id) {
+        AbsClient(account.serverUrl, http, DbTokenStore(account.id))
+    }
+
+    suspend fun activeClient(): Pair<AccountEntity, AbsClient>? =
+        awaitActiveAccount()?.let { it to client(it) }
+
+    private inner class DbTokenStore(private val accountId: String) : AbsTokenStore {
+        override suspend fun accessToken(): String? = accountDao.get(accountId)?.accessTokenEnc?.let(cipher::decrypt)
+        override suspend fun refreshToken(): String? = accountDao.get(accountId)?.refreshTokenEnc?.let(cipher::decrypt)
+        override suspend fun updateTokens(accessToken: String, refreshToken: String?) {
+            accountDao.updateTokens(accountId, cipher.encrypt(accessToken), refreshToken?.let(cipher::encrypt))
+        }
+    }
+}

@@ -1,0 +1,42 @@
+package com.absreader.data.prefs
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+enum class ReaderTheme { Light, Sepia, Dark, Black }
+
+@Serializable
+enum class ReaderTextAlign { Publisher, Start, Justify }
+
+@Serializable
+data class ReaderSettings(
+    val theme: ReaderTheme = ReaderTheme.Light,
+    /** Null means the publisher's font. */
+    val fontFamily: String? = null,
+    /** 1.0 = 100%. */
+    val fontSize: Double = 1.0,
+    /** Null means the publisher's line height. */
+    val lineHeight: Double? = null,
+    val pageMargins: Double = 1.0,
+    val textAlign: ReaderTextAlign = ReaderTextAlign.Publisher,
+    val hyphens: Boolean? = null,
+    val scroll: Boolean = false,
+    /** When false, the reader's typography settings override the book's CSS. */
+    val publisherStyles: Boolean = true,
+    val keepScreenOn: Boolean = true,
+    val volumeKeysTurnPages: Boolean = true,
+    val tapEdgesTurnPages: Boolean = true,
+    val immersive: Boolean = true,
+) {
+    companion object {
+        val fontFamilies = listOf(
+            null to "Publisher default",
+            "serif" to "Serif",
+            "sans-serif" to "Sans serif",
+            "monospace" to "Monospace",
+        )
+    }
+}
+
+@Serializable
+enum class AppTheme { System, Light, Dark }

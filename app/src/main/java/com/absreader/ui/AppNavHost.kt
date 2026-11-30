@@ -1,0 +1,120 @@
+package com.absreader.ui
+
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
+import androidx.compose.material.icons.outlined.DownloadForOffline
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.navigation.NavHostController
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.toRoute
+import com.absreader.feature.detail.BookDetailScreen
+import com.absreader.feature.downloads.DownloadsScreen
+import com.absreader.feature.library.FilteredBooksScreen
+import com.absreader.feature.library.LibraryScreen
+import com.absreader.feature.login.LoginScreen
+import com.absreader.feature.settings.SettingsScreen
+import com.absreader.reader.ReaderActivity
+import kotlinx.serialization.Serializable
+
+@Serializable data object LoginRoute
+@Serializable data object HomeRoute
+@Serializable data class BookRoute(val itemId: String)
+@Serializable data class FilteredRoute(val kind: String, val id: String, val title: String)
+
+@Composable
+fun AppNavHost(startSignedIn: Boolean, nav: NavHostController = rememberNavController()) {
+    val context = LocalContext.current
+    NavHost(nav, startDestination = if (startSignedIn) HomeRoute else LoginRoute) {
+        composable<LoginRoute> {
+            LoginScreen(
+                onSignedIn = {
+                    nav.navigate(HomeRoute) { popUpTo(LoginRoute) { inclusive = true } }
+                },
+                onBack = if (nav.previousBackStackEntry != null) ({ nav.popBackStack() }) else null,
+            )
+        }
+        composable<HomeRoute> {
+            HomeScreen(
+                openBook = { nav.navigate(BookRoute(it)) },
+                openFiltered = { kind, id, title -> nav.navigate(FilteredRoute(kind, id, title)) },
+                readBook = { context.startActivity(ReaderActivity.intent(context, it)) },
+                addAccount = { nav.navigate(LoginRoute) },
+                onSignedOut = {
+                    nav.navigate(LoginRoute) { popUpTo(HomeRoute) { inclusive = true } }
+                },
+            )
+        }
+        composable<BookRoute> { entry ->
+            BookDetailScreen(
+                itemId = entry.toRoute<BookRoute>().itemId,
+                onBack = { nav.popBackStack() },
+                onRead = { context.startActivity(ReaderActivity.intent(context, it)) },
+                openFiltered = { kind, id, title -> nav.navigate(FilteredRoute(kind, id, title)) },
+            )
+        }
+        composable<FilteredRoute> { entry ->
+            val route = entry.toRoute<FilteredRoute>()
+            FilteredBooksScreen(
+                kind = route.kind,
+                id = route.id,
+                title = route.title,
+                onBack = { nav.popBackStack() },
+                openBook = { nav.navigate(BookRoute(it)) },
+            )
+        }
+    }
+}
+
+private enum class Tab(val label: String, val icon: ImageVector) {
+    Library("Library", Icons.AutoMirrored.Outlined.LibraryBooks),
+    Downloads("Downloads", Icons.Outlined.DownloadForOffline),
+    Settings("Settings", Icons.Outlined.Settings),
+}
+
+@Composable
+private fun HomeScreen(
+    openBook: (String) -> Unit,
+    openFiltered: (kind: String, id: String, title: String) -> Unit,
+    readBook: (String) -> Unit,
+    addAccount: () -> Unit,
+    onSignedOut: () -> Unit,
+) {
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    Scaffold(
+        bottomBar = {
+            NavigationBar {
+                Tab.entries.forEachIndexed { index, t ->
+                    NavigationBarItem(
+                        selected = tab == index,
+                        onClick = { tab = index },
+                        icon = { Icon(t.icon, contentDescription = null) },
+                        label = { Text(t.label) },
+                    )
+                }
+            }
+        },
+    ) { padding ->
+        val modifier = Modifier.padding(bottom = padding.calculateBottomPadding())
+        when (Tab.entries[tab]) {
+            Tab.Library -> LibraryScreen(openBook, openFiltered, readBook, modifier)
+            Tab.Downloads -> DownloadsScreen(openBook, readBook, modifier)
+            Tab.Settings -> SettingsScreen(addAccount, onSignedOut, modifier)
+        }
+    }
+}
