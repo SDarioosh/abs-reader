@@ -21,7 +21,7 @@ fragment = "1.9.1"
 coreKtx = "1.19.1"
 desugar = "2.1.5"
 junit = "4.13.2"
-robolectric = "4.16"
+robolectric = "4.18.1"
 
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
