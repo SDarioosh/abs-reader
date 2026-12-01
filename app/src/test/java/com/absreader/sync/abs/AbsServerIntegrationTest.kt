@@ -105,7 +105,7 @@ class AbsServerIntegrationTest {
             listener = object : AbsSocket.Listener {
                 override fun onAuthenticated() = authenticated.countDown()
                 override fun onAuthFailed() = Unit
-                override fun onProgress(progress: AbsMediaProgress) { received.add(progress) }
+                override fun onProgress(progress: List<AbsMediaProgress>) { received.addAll(progress) }
                 override fun onDisconnected() = Unit
                 override fun onError(message: String) { println("socket error: $message") }
             },
@@ -123,6 +123,25 @@ class AbsServerIntegrationTest {
         }
     }
 
+    @Test fun `server clock estimate from Date headers lets the push echo be acknowledged`() = runTest {
+        val (_, tokens) = signIn()
+        val clock = com.absreader.sync.ClockOffsets(object : com.absreader.sync.ClockOffsets.Storage {
+            override fun load(server: String): Long? = null
+            override fun save(server: String, offsetMs: Long) = Unit
+        })
+        val base = AbsClient.normalizeServerUrl(url!!)
+        val client = AbsClient(base, http, tokens) { date, localMs -> clock.recordDateHeader(base, date, localMs) }
+        val item = firstEbook(client)
+        val sentAt = System.currentTimeMillis()
+        client.updateProgress(item.id, AbsProgressUpdate(EbookLocationCodec.buildCfi(2), 0.4321, false))
+        val stored = com.absreader.sync.ProgressMerge.pushedRemoteUpdatedAt(clock.toServer(base, sentAt), 0)
+        val echo = client.progress(item.id)!!
+        // The server's lastUpdate for our write must be newer than what we store after pushing,
+        // or its echo would be ignored; and not by much, or other devices' saves could be skipped.
+        assertTrue("lastUpdate ${echo.lastUpdate} <= stored $stored", echo.lastUpdate > stored)
+        assertTrue("estimate off by ${echo.lastUpdate - stored} ms", echo.lastUpdate - stored < 5_000)
+    }
+
     @Test fun `socket rejects a bad token`() = runTest {
         val failed = java.util.concurrent.CountDownLatch(1)
         val socket = AbsSocket(
@@ -131,7 +150,7 @@ class AbsServerIntegrationTest {
             listener = object : AbsSocket.Listener {
                 override fun onAuthenticated() = Unit
                 override fun onAuthFailed() = failed.countDown()
-                override fun onProgress(progress: AbsMediaProgress) = Unit
+                override fun onProgress(progress: List<AbsMediaProgress>) = Unit
                 override fun onDisconnected() = Unit
             },
         )

@@ -56,7 +56,7 @@ import com.absreader.ui.components.MessageState
 @Composable
 fun LibraryScreen(
     openBook: (String) -> Unit,
-    openFiltered: (kind: String, id: String, title: String) -> Unit,
+    openFiltered: (kind: String, id: String, title: String, libraryId: String?) -> Unit,
     readBook: (String) -> Unit,
     modifier: Modifier = Modifier,
     viewModel: LibraryViewModel = hiltViewModel(),
@@ -123,7 +123,8 @@ fun LibraryScreen(
                         header = if (state.query.isBlank() && continueReading.isNotEmpty()) {
                             {
                                 item(span = { GridItemSpan(maxLineSpan) }) {
-                                    ContinueReadingRow(continueReading, readBook)
+                                    // Books read on another device may not be downloaded here yet: show their page instead.
+                                    ContinueReadingRow(continueReading) { b -> if (b.downloaded) readBook(b.itemId) else openBook(b.itemId) }
                                 }
                                 item(span = { GridItemSpan(maxLineSpan) }) {
                                     Text(
@@ -140,7 +141,7 @@ fun LibraryScreen(
                             ListItem(
                                 headlineContent = { Text(series.name) },
                                 supportingContent = { Text("${series.books.size} books") },
-                                modifier = Modifier.clickable { openFiltered("series", series.id, series.name) },
+                                modifier = Modifier.clickable { openFiltered("series", series.id, series.name, state.libraryId) },
                             )
                             HorizontalDivider()
                         }
@@ -150,7 +151,7 @@ fun LibraryScreen(
                             ListItem(
                                 headlineContent = { Text(author.name) },
                                 supportingContent = { Text("${author.numBooks} books") },
-                                modifier = Modifier.clickable { openFiltered("author", author.id, author.name) },
+                                modifier = Modifier.clickable { openFiltered("author", author.id, author.name, state.libraryId) },
                             )
                             HorizontalDivider()
                         }
@@ -165,7 +166,7 @@ private fun emptyMessage(state: LibraryUiState) =
     if (state.query.isNotBlank()) "No ebooks match \"${state.query}\"." else "This library has no ebooks yet."
 
 @Composable
-private fun ContinueReadingRow(books: List<com.absreader.ui.components.UiBook>, readBook: (String) -> Unit) {
+private fun ContinueReadingRow(books: List<com.absreader.ui.components.UiBook>, onOpen: (com.absreader.ui.components.UiBook) -> Unit) {
     Column {
         Text(
             "Continue reading",
@@ -174,7 +175,7 @@ private fun ContinueReadingRow(books: List<com.absreader.ui.components.UiBook>, 
         )
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
             items(books, key = { it.itemId }) { book ->
-                BookTile(book, onClick = { readBook(book.itemId) }, modifier = Modifier.width(112.dp))
+                BookTile(book, onClick = { onOpen(book) }, modifier = Modifier.width(112.dp))
             }
         }
     }

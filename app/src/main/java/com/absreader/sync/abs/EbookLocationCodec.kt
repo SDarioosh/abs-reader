@@ -8,23 +8,97 @@ package com.absreader.sync.abs
  *
  * Only the parts needed for interop are implemented: the spine step and the element path.
  * Character offsets are dropped; position inside a chapter comes from `ebookProgress`.
+ *
+ * The spine index is the item's index in the OPF `<spine>`, counting `linear="no"` items, as
+ * epub.js does. It is not the Readium `readingOrder` index (see `EpubSpine`).
  */
 object EbookLocationCodec {
-    private val cfiRegex = Regex("""^epubcfi\(/6/(\d+)(?:\[[^\]]*])?!?([^)]*)\)$""")
+    /** The parts of a CFI this app uses. [steps] are the in-document steps after `!`. */
+    data class Cfi(val spineStep: Int, val idAssertion: String?, val steps: List<Int>)
 
-    /** Builds a CFI for spine item [spineIndex] (0-based). [elementPath] is like `/4/2/6`; defaults to `<body>`. */
-    fun buildCfi(spineIndex: Int, elementPath: String? = null): String {
+    private val idPattern = Regex("""^[A-Za-z0-9_\-.]+$""")
+
+    /**
+     * Builds a CFI for spine item [spineIndex] (0-based). [elementPath] is like `/4/2/6`; defaults
+     * to `<body>`. [idref] is the itemref's idref, written as an id assertion as epub.js does.
+     */
+    fun buildCfi(spineIndex: Int, elementPath: String? = null, idref: String? = null): String {
         require(spineIndex >= 0) { "spineIndex must be >= 0" }
         val path = elementPath?.takeIf { it.matches(Regex("""(/\d+(\[[^\]]*])?)+""")) } ?: "/4"
-        return "epubcfi(/6/${(spineIndex + 1) * 2}!$path)"
+        val assertion = idref?.takeIf { idPattern.matches(it) }?.let { "[$it]" }.orEmpty()
+        return "epubcfi(/6/${(spineIndex + 1) * 2}$assertion!$path)"
+    }
+
+    /**
+     * Parses the CFI forms epub.js writes, including range CFIs (`epubcfi(/6/4!/4/2,/1:0,/1:20)`,
+     * whose common parent is used) and id assertions with `^`-escaped characters. Null for anything
+     * that isn't a CFI into the spine.
+     */
+    fun parse(cfi: String?): Cfi? {
+        val body = cfi?.trim()?.removePrefix("epubcfi(")?.takeIf { it != cfi.trim() && it.endsWith(")") }?.dropLast(1)
+            ?: return null
+        val tokens = tokenize(body) ?: return null
+        // tokens: list of (step, assertion) and the "!" separator.
+        if (tokens.size < 2 || tokens[0].step != 6 || tokens[0].indirect) return null
+        val spine = tokens[1]
+        if (spine.step < 2 || spine.step % 2 != 0) return null
+        val inner = tokens.drop(2)
+        return Cfi(spine.step, spine.assertion, inner.map { it.step })
+    }
+
+    private data class Token(val step: Int, val assertion: String?, val indirect: Boolean)
+
+    /**
+     * Splits `/6/4[id]!/4/2/1:0` into steps, stopping at the first offset (`:`, `~`, `@`), range
+     * comma or second indirection. Returns null on malformed input.
+     */
+    private fun tokenize(body: String): List<Token>? {
+        val tokens = mutableListOf<Token>()
+        var i = 0
+        var indirect = false
+        var indirections = 0
+        while (i < body.length) {
+            when (body[i]) {
+                '!' -> {
+                    indirections++
+                    if (indirections > 1) break
+                    indirect = true
+                    i++
+                }
+                '/' -> {
+                    i++
+                    val start = i
+                    while (i < body.length && body[i].isDigit()) i++
+                    if (i == start || i - start > 9) return null
+                    val step = body.substring(start, i).toInt()
+                    var assertion: String? = null
+                    if (i < body.length && body[i] == '[') {
+                        val sb = StringBuilder()
+                        i++
+                        while (i < body.length && body[i] != ']') {
+                            if (body[i] == '^' && i + 1 < body.length) i++
+                            sb.append(body[i])
+                            i++
+                        }
+                        if (i >= body.length) return null
+                        i++ // ]
+                        assertion = sb.toString().substringBefore(';') // drop side-bias parameters
+                    }
+                    tokens += Token(step, assertion, indirect)
+                    indirect = false
+                }
+                ':', '~', '@', ',' -> break
+                else -> return null
+            }
+        }
+        return tokens
     }
 
     /** 0-based spine index, or null if [cfi] isn't a CFI. */
-    fun spineIndex(cfi: String?): Int? {
-        val step = cfi?.trim()?.let(cfiRegex::matchEntire)?.groupValues?.get(1)?.toIntOrNull() ?: return null
-        if (step < 2 || step % 2 != 0) return null
-        return step / 2 - 1
-    }
+    fun spineIndex(cfi: String?): Int? = parse(cfi)?.let { it.spineStep / 2 - 1 }
+
+    /** The idref asserted on the spine step (`/6/4[chap01]!`), if any. */
+    fun spineIdref(cfi: String?): String? = parse(cfi)?.idAssertion?.takeIf { it.isNotBlank() }
 
     /**
      * Converts the in-document part of a CFI into a CSS selector, e.g. `/4/2/6` becomes
@@ -32,10 +106,7 @@ object EbookLocationCodec {
      * (odd) step. Returns null when there is no element step below `<html>`.
      */
     fun cssSelector(cfi: String?): String? {
-        val inner = cfi?.trim()?.let(cfiRegex::matchEntire)?.groupValues?.get(2) ?: return null
-        val steps = inner.substringBefore(':').split('/').filter { it.isNotEmpty() }
-            .map { it.substringBefore('[').toIntOrNull() ?: return null }
-            .takeWhile { it % 2 == 0 && it > 0 }
+        val steps = parse(cfi)?.steps?.takeWhile { it % 2 == 0 && it > 0 } ?: return null
         if (steps.isEmpty()) return null
         return (listOf(":root") + steps.map { ":nth-child(${it / 2})" }).joinToString(" > ")
     }

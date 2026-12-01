@@ -91,7 +91,7 @@ class ReaderActivity : AppCompatActivity() {
         // If the publication is gone (process death), drop the saved fragments and reopen.
         val deps = EntryPointAccessors.fromApplication(applicationContext, Deps::class.java)
         val itemId = intent.getStringExtra(EXTRA_ITEM_ID)
-        val existing = deps.sessions().current?.takeIf { it.itemId == itemId }
+        val existing = itemId?.let { deps.sessions().findByItem(it) }
         if (existing != null && savedInstanceState != null) {
             val settings = kotlinx.coroutines.runBlocking { deps.settings().currentReaderSettings() }
             supportFragmentManager.fragmentFactory =
@@ -266,11 +266,23 @@ class ReaderActivity : AppCompatActivity() {
                             decorable.applyDecorations(
                                 listOf(Decoration("tts", locator, Decoration.Style.Highlight(tint = TTS_TINT))), GROUP_TTS,
                             )
-                            if (!chromeVisible) nav.go(locator, animated = false)
+                            if (!chromeVisible && viewModel.tts.state.value.follow) {
+                                lastTtsMoveAt = android.os.SystemClock.elapsedRealtime()
+                                nav.go(locator, animated = false)
+                            }
                         }
                     }
             }
         }
+    }
+
+    /** When read-aloud last turned the page, to tell its moves from the user's. */
+    private var lastTtsMoveAt = 0L
+
+    /** Called for page moves the user made; pauses read-aloud's page following. */
+    private fun onUserNavigated() {
+        val tts = viewModel.tts.state.value
+        if (tts.active && tts.itemId == currentItemId()) viewModel.tts.userNavigated()
     }
 
     private fun currentItemId() = (viewModel.state.value as? ReaderState.Ready)?.session?.itemId
@@ -283,8 +295,8 @@ class ReaderActivity : AppCompatActivity() {
                 val overflowable = nav as? OverflowableNavigator
                 if (!chromeVisible && overflowable != null && viewModel.readerSettings.value.tapEdgesTurnPages) {
                     when {
-                        x < EDGE -> { overflowable.goBackward(animated = true); return true }
-                        x > 1 - EDGE -> { overflowable.goForward(animated = true); return true }
+                        x < EDGE -> { onUserNavigated(); overflowable.goBackward(animated = true); return true }
+                        x > 1 - EDGE -> { onUserNavigated(); overflowable.goForward(animated = true); return true }
                     }
                 }
                 setChrome(!chromeVisible)
@@ -297,9 +309,16 @@ class ReaderActivity : AppCompatActivity() {
     private fun observeLocator(nav: VisualNavigator, session: ReaderSession) {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
+                var replay = true // the current location, re-sent on every start: not a move
                 nav.currentLocator
                     .distinctUntilChanged { a, b -> a.locations == b.locations && a.href == b.href }
-                    .onEach { viewModel.onPageTurn(it) }
+                    .onEach {
+                        // Swipes aren't reported as input events: a move read-aloud didn't make
+                        // recently must be the user's.
+                        if (!replay && android.os.SystemClock.elapsedRealtime() - lastTtsMoveAt > TTS_MOVE_WINDOW_MS) onUserNavigated()
+                        replay = false
+                        viewModel.onPageTurn(it)
+                    }
                     .debounce(1_000)
                     .collectLatest { locator ->
                         val path = if (session.format == BookFormat.Epub) elementPath(nav) else null
@@ -340,10 +359,12 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     private fun goTo(locator: Locator) {
+        onUserNavigated()
         navigator?.go(locator, animated = false)
     }
 
     private fun goTo(link: Link) {
+        onUserNavigated()
         navigator?.go(link, animated = false)
         setChrome(false)
     }
@@ -352,8 +373,8 @@ class ReaderActivity : AppCompatActivity() {
         val nav = navigator as? OverflowableNavigator
         if (nav != null && viewModel.readerSettings.value.volumeKeysTurnPages && !chromeVisible) {
             when (keyCode) {
-                KeyEvent.KEYCODE_VOLUME_DOWN -> return nav.goForward(animated = true).let { true }
-                KeyEvent.KEYCODE_VOLUME_UP -> return nav.goBackward(animated = true).let { true }
+                KeyEvent.KEYCODE_VOLUME_DOWN -> { onUserNavigated(); return nav.goForward(animated = true).let { true } }
+                KeyEvent.KEYCODE_VOLUME_UP -> { onUserNavigated(); return nav.goBackward(animated = true).let { true } }
             }
         }
         return super.onKeyDown(keyCode, event)
@@ -370,14 +391,11 @@ class ReaderActivity : AppCompatActivity() {
         viewModel.flush()
     }
 
-    override fun onDestroy() {
-        super.onDestroy()
-        if (isFinishing) viewModel.closeSession()
-    }
-
     companion object {
         const val EXTRA_ITEM_ID = "itemId"
         private const val EDGE = 0.25f
+        /** Locator changes this soon after read-aloud turned the page are its own. */
+        private const val TTS_MOVE_WINDOW_MS = 3_000L
         private const val GROUP_HIGHLIGHTS = "highlights"
         private const val GROUP_SEARCH = "search"
         private const val GROUP_TTS = "tts"

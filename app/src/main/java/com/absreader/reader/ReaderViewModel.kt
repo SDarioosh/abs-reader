@@ -66,6 +66,9 @@ class ReaderViewModel @Inject constructor(
 ) : ViewModel() {
     private val itemId: String = checkNotNull(savedState[ReaderActivity.EXTRA_ITEM_ID])
 
+    /** The session this screen holds; released when the screen goes away for good. Declared before init, which opens it. */
+    private var acquired: ReaderSession? = null
+
     private val _state = MutableStateFlow<ReaderState>(ReaderState.Loading)
     val state: StateFlow<ReaderState> = _state.asStateFlow()
 
@@ -80,6 +83,7 @@ class ReaderViewModel @Inject constructor(
                 if (change.accountId != session.accountId || change.itemId != session.itemId) return@collect
                 val target = LocatorResolver.initialLocator(
                     session.publication, session.format, session.positions, progress.get(session.accountId, session.itemId),
+                    session.spine,
                 ) ?: return@collect
                 _remoteJump.value = RemoteJump(target, change.progress)
             }
@@ -272,7 +276,9 @@ class ReaderViewModel @Inject constructor(
         val session = ready ?: return
         viewModelScope.launch {
             val current = readerSettings.value
-            tts.start(session.itemId, session.publication, from, current.ttsSpeed, current.ttsPitch)
+            // Read-aloud keeps the publication open until speech stops, even if the reader closes.
+            val held = sessions.acquire(session)
+            tts.start(session.itemId, held.publication, from, current.ttsSpeed, current.ttsPitch) { sessions.release(held) }
         }
     }
 
@@ -302,7 +308,19 @@ class ReaderViewModel @Inject constructor(
         viewModelScope.launch { com.absreader.widget.ContinueReadingWidget.refresh(app) }
     }
 
+    /** Last place counted as a page turn. Starts at where the book opened, so opening isn't a turn. */
+    private var lastTurn: Locator? = null
+    private var lastTurnSet = false
+
     fun onPageTurn(locator: Locator) {
+        if (!lastTurnSet) {
+            lastTurnSet = true
+            lastTurn = ready?.lastLocator
+        }
+        // The navigator re-reports its location when it opens and after every rotation or return
+        // to the foreground; only real moves count.
+        if (LocatorResolver.samePlace(lastTurn, locator)) return
+        lastTurn = locator
         tracker?.onPageTurn(System.currentTimeMillis(), locator.locations.totalProgression ?: 0.0)
             ?.let(::saveReadingSession)
     }
@@ -315,11 +333,13 @@ class ReaderViewModel @Inject constructor(
         try {
             val (account, client) = accounts.activeClient() ?: error("You're signed out.")
             sessions.get(account.id, itemId)?.let {
-                _state.value = ReaderState.Ready(it)
+                acquired = sessions.acquire(it)
+                _state.value = ReaderState.Ready(acquired!!)
                 return
             }
             val book = books.get(account.id, itemId) ?: error("This book isn't on the device.")
             val path = book.filePath ?: error("Download the book before reading.")
+            if (!books.verifyDownload(account.id, itemId)) error("The downloaded file is missing. Download the book again.")
             val format = BookFormat.from(book.ebookFormat) ?: error("This format isn't supported yet.")
 
             // Get the freshest position from the server, but never block reading for long.
@@ -336,15 +356,17 @@ class ReaderViewModel @Inject constructor(
                 val publication = opener.open(asset, allowUserInteraction = false)
                     .getOrElse { throw IllegalStateException("Couldn't open this book: ${it.message}") }
                 val positions = publication.positions()
+                val spine = if (format == BookFormat.Epub) EpubSpine.read(publication) else EpubSpine.fromReadingOrder(publication)
                 val initial = LocatorResolver.initialLocator(
-                    publication, format, positions, progress.get(account.id, itemId),
+                    publication, format, positions, progress.get(account.id, itemId), spine,
                 )
-                ReaderSession(account.id, itemId, book.title, format, publication, positions, initial)
+                ReaderSession(account.id, itemId, book.title, format, publication, positions, initial, spine)
             }
-            sessions.set(session)
+            val shared = sessions.acquire(session)
+            acquired = shared
             books.markOpened(account.id, itemId)
             viewModelScope.launch { runCatching { trackers.autoMatch(account.id, itemId) } }
-            _state.value = ReaderState.Ready(session)
+            _state.value = ReaderState.Ready(shared)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -358,10 +380,13 @@ class ReaderViewModel @Inject constructor(
      */
     fun savePosition(locator: Locator, elementPath: String?) {
         val session = (state.value as? ReaderState.Ready)?.session ?: return
+        // Where the book opened (or the page we last saved) isn't a new position. Saving it would
+        // stamp a possibly stale position as a fresh local edit, and that would beat a newer one
+        // from another device that the open-time pull didn't fetch in time.
+        if (LocatorResolver.samePlace(session.lastLocator, locator)) return
         session.lastLocator = locator
         val location = when (session.format) {
-            BookFormat.Epub -> LocatorResolver.spineIndex(session.publication, locator)
-                .takeIf { it >= 0 }?.let { EbookLocationCodec.buildCfi(it, elementPath) }
+            BookFormat.Epub -> LocatorResolver.cfiFor(session.publication, session.spine, locator, elementPath)
             BookFormat.Pdf, BookFormat.Cbz -> LocatorResolver.pageLocation(locator)
         }
         val total = locator.locations.totalProgression ?: 0.0
@@ -390,10 +415,10 @@ class ReaderViewModel @Inject constructor(
     /** Push right away when the reader goes to the background. */
     fun flush() = syncScheduler.schedulePush(delaySeconds = 0)
 
-    fun closeSession() {
-        val session = ready ?: return
-        // Keep the publication open while it's being read aloud in the background.
-        if (tts.state.value.itemId != session.itemId) sessions.close(session)
+    override fun onCleared() {
+        // Read-aloud holds its own reference, so speech continues after the reader closes.
+        acquired?.let(sessions::release)
+        acquired = null
     }
 
     companion object {

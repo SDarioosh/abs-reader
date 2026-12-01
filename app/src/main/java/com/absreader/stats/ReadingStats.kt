@@ -26,8 +26,10 @@ object ReadingStatsCalculator {
         if (sessions.isEmpty()) {
             return ReadingStats(last7Days = (6 downTo 0).map { DayTotal(today.minusDays(it.toLong()), 0) })
         }
-        val perDay = sessions.groupBy { Instant.ofEpochMilli(it.startedAt).atZone(zone).toLocalDate() }
-            .mapValues { (_, list) -> list.sumOf { it.durationMs } }
+        val perDay = HashMap<LocalDate, Long>()
+        for (session in sessions) {
+            for ((day, ms) in splitByDay(session, zone)) perDay[day] = (perDay[day] ?: 0) + ms
+        }
         val readingDays = perDay.filterValues { it >= STREAK_MIN_MS }.keys
 
         // A streak still counts if today has no reading yet but yesterday did.
@@ -61,6 +63,36 @@ object ReadingStatsCalculator {
             pagesTurned = sessions.sumOf { it.pagesTurned },
             sessions = sessions.size,
         )
+    }
+
+    /**
+     * Spreads a session's reading time over the local days it spans, in proportion to wall-clock
+     * time. A session from 23:30 to 00:30 counts half on each day instead of all on the first,
+     * which also broke streaks for late-night readers.
+     */
+    internal fun splitByDay(session: ReadingSessionEntity, zone: ZoneId): Map<LocalDate, Long> {
+        val start = Instant.ofEpochMilli(session.startedAt).atZone(zone)
+        val end = Instant.ofEpochMilli(maxOf(session.endedAt, session.startedAt)).atZone(zone)
+        val firstDay = start.toLocalDate()
+        if (end.toLocalDate() == firstDay || session.endedAt <= session.startedAt) return mapOf(firstDay to session.durationMs)
+        val span = (session.endedAt - session.startedAt).toDouble()
+        val result = LinkedHashMap<LocalDate, Long>()
+        var assigned = 0L
+        var day = firstDay
+        var from = session.startedAt
+        while (true) {
+            val nextMidnight = day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+            if (nextMidnight >= session.endedAt) {
+                result[day] = session.durationMs - assigned // remainder, so the parts add up exactly
+                break
+            }
+            val part = (session.durationMs * ((nextMidnight - from) / span)).toLong()
+            result[day] = part
+            assigned += part
+            from = nextMidnight
+            day = day.plusDays(1)
+        }
+        return result
     }
 
     fun formatDuration(ms: Long): String {

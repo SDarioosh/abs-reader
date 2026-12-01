@@ -137,4 +137,21 @@ class LocatorResolverTest {
             assertEquals(spineOf(p), EbookLocationCodec.spineIndex(cfi))
         }
     }
+
+    @Test fun `the place a book opened at is not a move`() {
+        val opened = positions[7]
+        // Readium re-reports the opening page, sometimes with a different JSON shape.
+        assertTrue(LocatorResolver.samePlace(opened, Locator.fromJSON(org.json.JSONObject(opened.toJSON().toString()))!!))
+        assertTrue(!LocatorResolver.samePlace(opened, positions[8]))
+        // A book never opened before: the first page isn't a position worth saving.
+        assertTrue(LocatorResolver.samePlace(null, positions.first()))
+        assertTrue(!LocatorResolver.samePlace(null, positions[3]))
+    }
+
+    @Test fun `CFI past the end of the spine falls back to the percentage`() {
+        val locator = LocatorResolver.initialLocator(publication, BookFormat.Epub, positions, progress("epubcfi(/6/40!/4)", 0.5))
+        assertNotNull(locator)
+        val total = locator!!.locations.totalProgression!!
+        assertTrue("got $total", total in 0.4..0.6)
+    }
 }

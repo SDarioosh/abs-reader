@@ -44,6 +44,11 @@ class DownloadWorker @AssistedInject constructor(
                     setProgressAsync(workDataOf(KEY_PROGRESS to percent))
                 }
             }
+            // Signed out while downloading: don't leave a file nobody can see or delete.
+            if (accountDao.get(accountId) == null) {
+                dest.delete()
+                return Result.failure(error("Account was removed."))
+            }
             books.markDownloaded(accountId, itemId, dest)
             // Best effort: link the book on connected trackers while we're online anyway.
             runCatching { trackers.autoMatch(accountId, itemId) }

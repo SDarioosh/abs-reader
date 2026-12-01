@@ -64,8 +64,24 @@ class TrackerCredentials @Inject constructor(
         store.edit { it[AUTO_MATCH] = enabled }
     }
 
+    /**
+     * When auto-matching last found nothing for a book on a tracker, keyed `account|item|tracker`.
+     * Kept in plain prefs (it's not secret) and pruned as entries expire.
+     */
+    suspend fun noMatchAt(key: String): Long? =
+        store.data.first()[NO_MATCH]?.let { runCatching { json.decodeFromString<Map<String, Long>>(it) }.getOrNull() }?.get(key)
+
+    suspend fun setNoMatch(key: String, at: Long?, now: Long = System.currentTimeMillis(), keepMs: Long = 30L * 24 * 3600_000) {
+        store.edit { prefs ->
+            val map = prefs[NO_MATCH]?.let { runCatching { json.decodeFromString<Map<String, Long>>(it) }.getOrNull() }.orEmpty()
+                .filterValues { now - it < keepMs }.toMutableMap()
+            if (at == null) map.remove(key) else map[key] = at
+            prefs[NO_MATCH] = json.encodeToString(map)
+        }
+    }
+
     private suspend inline fun <reified T> read(key: androidx.datastore.preferences.core.Preferences.Key<String>): T? =
-        store.data.first()[key]?.let { runCatching { json.decodeFromString<T>(cipher.decrypt(it)) }.getOrNull() }
+        store.data.first()[key]?.let { cipher.decryptOrNull(it)?.let { plain -> runCatching { json.decodeFromString<T>(plain) }.getOrNull() } }
 
     private suspend inline fun <reified T> write(key: androidx.datastore.preferences.core.Preferences.Key<String>, value: T?) {
         store.edit { prefs ->
@@ -78,5 +94,6 @@ class TrackerCredentials @Inject constructor(
         val GOODREADS = stringPreferencesKey("goodreads")
         val PENDING = stringPreferencesKey("pending_oauth")
         val AUTO_MATCH = booleanPreferencesKey("auto_match")
+        val NO_MATCH = stringPreferencesKey("auto_match_misses")
     }
 }

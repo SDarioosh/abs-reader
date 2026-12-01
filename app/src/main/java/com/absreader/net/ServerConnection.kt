@@ -1,6 +1,7 @@
 package com.absreader.net
 
 import okhttp3.Interceptor
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -102,4 +103,31 @@ fun OkHttpClient.forServer(connection: ServerConnection): OkHttpClient {
         })
     }
     return builder.build()
+}
+
+/**
+ * True if [this] or anything it wraps is a TLS trust failure. OkHttp tries every address of a
+ * host, so when a dual-stack name fails TLS on one address and can't connect on another, the TLS
+ * error is only attached as a suppressed exception of the last failure.
+ */
+fun Throwable.isTlsFailure(): Boolean {
+    val seen = HashSet<Throwable>()
+    fun visit(t: Throwable?): Boolean {
+        if (t == null || !seen.add(t)) return false
+        if (t is javax.net.ssl.SSLException || t is CertificateException) return true
+        return visit(t.cause) || t.suppressed.any { visit(it) }
+    }
+    return visit(this)
+}
+
+/**
+ * Whether [url] is on the server at [serverUrl]: same scheme, host, port and path prefix. A plain
+ * string prefix check also matched hosts like `abs.example.com.evil.net`, which would get the
+ * user's token (tracker cover URLs come from third-party search results).
+ */
+fun isOnServer(url: okhttp3.HttpUrl, serverUrl: String): Boolean {
+    val server = serverUrl.toHttpUrlOrNull() ?: return false
+    if (url.scheme != server.scheme || !url.host.equals(server.host, ignoreCase = true) || url.port != server.port) return false
+    val base = server.encodedPath.trimEnd('/')
+    return base.isEmpty() || url.encodedPath == base || url.encodedPath.startsWith("$base/")
 }

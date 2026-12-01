@@ -96,8 +96,8 @@ class LiveSyncManager @Inject constructor(
                     }
                 }
 
-                override fun onProgress(progress: AbsMediaProgress) {
-                    scope.launch { handle(account.id, progress) }
+                override fun onProgress(progress: List<AbsMediaProgress>) {
+                    events.trySend(account.id to progress)
                 }
 
                 override fun onDisconnected() {
@@ -107,9 +107,19 @@ class LiveSyncManager @Inject constructor(
         ).also { it.connect() }
     }
 
-    private suspend fun handle(accountId: String, remote: AbsMediaProgress) {
-        if (progress.applyRemote(accountId, remote)) {
-            _changes.tryEmit(RemoteProgressChange(accountId, remote.libraryItemId, remote.ebookProgress ?: 0.0))
+    /**
+     * Socket events are merged one batch at a time, in arrival order. A burst of `user_updated`
+     * events (each carrying the whole progress list) used to start one coroutine per record.
+     */
+    private val events = kotlinx.coroutines.channels.Channel<Pair<String, List<AbsMediaProgress>>>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+
+    init {
+        scope.launch {
+            for ((accountId, batch) in events) {
+                runCatching { progress.applyRemoteAll(accountId, batch) }.getOrDefault(emptyList()).forEach { remote ->
+                    _changes.tryEmit(RemoteProgressChange(accountId, remote.libraryItemId, remote.ebookProgress ?: 0.0))
+                }
+            }
         }
     }
 

@@ -137,8 +137,8 @@ class BookDetailViewModel @Inject constructor(
 
     fun syncTrackers() = trackerSync.schedule(delaySeconds = 0, force = true)
 
-    val state: StateFlow<BookDetailState> = itemId.flatMapLatest { id ->
-        val account = accounts.activeAccount.value
+    // Combined with the account: right after a cold start it may not have loaded yet.
+    val state: StateFlow<BookDetailState> = combine(itemId, accounts.activeAccount) { id, account -> id to account }.flatMapLatest { (id, account) ->
         if (id == null || account == null) return@flatMapLatest flowOf(BookDetailState())
         combine(
             remote,
@@ -157,6 +157,8 @@ class BookDetailViewModel @Inject constructor(
         viewModelScope.launch { connectedTrackers.value = trackers.connected().map { it.id } }
         viewModelScope.launch {
             val (account, client) = accounts.activeClient() ?: return@launch
+            // Show "Download" rather than a broken "Read" if the file was deleted outside the app.
+            books.verifyDownload(account.id, id)
             try {
                 val item = client.item(id)
                 books.cache(account.id, item)
@@ -220,7 +222,7 @@ fun BookDetailScreen(
     itemId: String,
     onBack: () -> Unit,
     onRead: (String) -> Unit,
-    openFiltered: (kind: String, id: String, title: String) -> Unit,
+    openFiltered: (kind: String, id: String, title: String, libraryId: String?) -> Unit,
     viewModel: BookDetailViewModel = hiltViewModel(),
 ) {
     LaunchedEffect(itemId) { viewModel.load(itemId) }
@@ -264,7 +266,7 @@ fun BookDetailScreen(
 private fun DetailContent(
     state: BookDetailState,
     viewModel: BookDetailViewModel,
-    openFiltered: (kind: String, id: String, title: String) -> Unit,
+    openFiltered: (kind: String, id: String, title: String, libraryId: String?) -> Unit,
     modifier: Modifier,
 ) {
     val metadata = state.item?.media?.metadata
@@ -322,8 +324,8 @@ private fun DetailContent(
         val series = metadata?.series.orEmpty().filter { it.id != null }
         if (authors.isNotEmpty() || series.isNotEmpty()) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                authors.forEach { a -> AssistChip(onClick = { openFiltered("author", a.id!!, a.name) }, label = { Text(a.name) }) }
-                series.forEach { s -> AssistChip(onClick = { openFiltered("series", s.id!!, s.name) }, label = { Text(s.name) }) }
+                authors.forEach { a -> AssistChip(onClick = { openFiltered("author", a.id!!, a.name, state.item?.libraryId ?: state.cached?.libraryId) }, label = { Text(a.name) }) }
+                series.forEach { s -> AssistChip(onClick = { openFiltered("series", s.id!!, s.name, state.item?.libraryId ?: state.cached?.libraryId) }, label = { Text(s.name) }) }
             }
         }
 

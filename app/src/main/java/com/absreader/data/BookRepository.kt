@@ -76,6 +76,17 @@ class BookRepository @Inject constructor(
         dao.setDownloaded(accountId, itemId, null, 0, null)
     }
 
+    /**
+     * Clears the download state when the file is gone (deleted outside the app, storage cleared,
+     * an SD card removed). Returns true if the book is still readable.
+     */
+    suspend fun verifyDownload(accountId: String, itemId: String): Boolean {
+        val path = dao.get(accountId, itemId)?.filePath ?: return false
+        if (File(path).isFile) return true
+        dao.setDownloaded(accountId, itemId, null, 0, null)
+        return false
+    }
+
     suspend fun markOpened(accountId: String, itemId: String) =
         dao.setLastOpened(accountId, itemId, System.currentTimeMillis())
 

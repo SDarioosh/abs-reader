@@ -10,6 +10,7 @@ import com.absreader.di.ApplicationScope
 import com.absreader.net.CertificateProbe
 import com.absreader.net.ServerConnection
 import com.absreader.net.forServer
+import com.absreader.net.isTlsFailure
 import com.absreader.sync.abs.AbsException
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
@@ -47,6 +48,7 @@ class AccountRepository @Inject constructor(
     private val baseOkHttp: OkHttpClient,
     private val json: Json,
     private val probe: CertificateProbe,
+    private val serverClock: com.absreader.sync.ServerClock,
     @ApplicationScope scope: CoroutineScope,
 ) {
     private val clients = ConcurrentHashMap<String, AbsClient>()
@@ -64,7 +66,8 @@ class AccountRepository @Inject constructor(
 
     init {
         activeAccount.onEach { account ->
-            currentAuth = account?.let { ServerAuth(it.serverUrl, cipher.decrypt(it.accessTokenEnc)) }
+            // A token that can't be decrypted (Keystore key lost) means "signed out", not a crash.
+            currentAuth = account?.let { a -> cipher.decryptOrNull(a.accessTokenEnc)?.let { ServerAuth(a.serverUrl, it) } }
         }.launchIn(scope)
     }
 
@@ -91,7 +94,7 @@ class AccountRepository @Inject constructor(
         val status = try {
             AbsClient.status(http, baseUrl)
         } catch (e: AbsException.Network) {
-            if (e.cause !is javax.net.ssl.SSLException && e.cause?.cause !is java.security.cert.CertificateException) throw e
+            if (!e.isTlsFailure()) throw e
             val info = probe.fetch(baseUrl) ?: throw e
             throw AbsException.UntrustedCertificate(info, changed = trustedCertSha256 != null && trustedCertSha256 != info.sha256)
         }
@@ -132,7 +135,7 @@ class AccountRepository @Inject constructor(
     fun connection(account: AccountEntity) = ServerConnection(
         account.serverUrl,
         account.trustedCertSha256,
-        account.headersEnc?.let { runCatching { json.decodeFromString<Map<String, String>>(cipher.decrypt(it)) }.getOrNull() }
+        account.headersEnc?.let { cipher.decryptOrNull(it)?.let { plain -> runCatching { json.decodeFromString<Map<String, String>>(plain) }.getOrNull() } }
             .orEmpty(),
     )
 
@@ -145,7 +148,9 @@ class AccountRepository @Inject constructor(
     fun client(account: AccountEntity): AbsClient = clients.getOrPut(account.id) {
         val okHttp = okHttp(account)
         val accountHttp = if (okHttp === baseOkHttp) http else AppModule.buildHttpClient(okHttp, json)
-        AbsClient(account.serverUrl, accountHttp, DbTokenStore(account.id))
+        AbsClient(account.serverUrl, accountHttp, DbTokenStore(account.id)) { date, localMs ->
+            serverClock.recordDateHeader(account.serverUrl, date, localMs)
+        }
     }
 
     suspend fun updateHeaders(account: AccountEntity, headers: Map<String, String>) {
@@ -162,8 +167,9 @@ class AccountRepository @Inject constructor(
         awaitActiveAccount()?.let { it to client(it) }
 
     private inner class DbTokenStore(private val accountId: String) : AbsTokenStore {
-        override suspend fun accessToken(): String? = accountDao.get(accountId)?.accessTokenEnc?.let(cipher::decrypt)
-        override suspend fun refreshToken(): String? = accountDao.get(accountId)?.refreshTokenEnc?.let(cipher::decrypt)
+        // Undecryptable tokens read as missing, so requests fail with "sign in again".
+        override suspend fun accessToken(): String? = accountDao.get(accountId)?.accessTokenEnc?.let(cipher::decryptOrNull)
+        override suspend fun refreshToken(): String? = accountDao.get(accountId)?.refreshTokenEnc?.let(cipher::decryptOrNull)
         override suspend fun updateTokens(accessToken: String, refreshToken: String?) {
             accountDao.updateTokens(accountId, cipher.encrypt(accessToken), refreshToken?.let(cipher::encrypt))
         }

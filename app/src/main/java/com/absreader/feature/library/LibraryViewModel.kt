@@ -130,6 +130,8 @@ class LibraryViewModel @Inject constructor(
 
     private val queryFlow = MutableStateFlow("")
     private var loadJob: Job? = null
+    private var moreJob: Job? = null
+    private var refreshJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -142,7 +144,8 @@ class LibraryViewModel @Inject constructor(
 
     /** Reloads libraries, the current page and progress from the server. */
     fun refresh() {
-        viewModelScope.launch {
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
             val a = accounts.awaitActiveAccount() ?: return@launch
             val c = accounts.client(a)
             _state.update { it.copy(loading = true, error = null) }
@@ -198,6 +201,9 @@ class LibraryViewModel @Inject constructor(
 
     private fun reload() {
         loadJob?.cancel()
+        // A page still loading belongs to the old library, sort or query.
+        moreJob?.cancel()
+        _state.update { it.copy(loadingMore = false) }
         loadJob = viewModelScope.launch {
             val c = client ?: return@launch
             val s = _state.value
@@ -239,10 +245,14 @@ class LibraryViewModel @Inject constructor(
         val c = client ?: return
         val libraryId = s.libraryId ?: return
         _state.update { it.copy(loadingMore = true) }
-        viewModelScope.launch {
+        moreJob = viewModelScope.launch {
             try {
                 val page = c.libraryItems(libraryId, s.page + 1, sort = s.sort, descending = s.descending)
                 _state.update { st ->
+                    // Appending a page of a different library or sort order would mix two lists.
+                    if (st.libraryId != s.libraryId || st.sort != s.sort || st.descending != s.descending ||
+                        st.mode != s.mode || st.query != s.query || st.page != s.page
+                    ) return@update st.copy(loadingMore = false)
                     val known = st.items.map { it.id }.toSet()
                     st.copy(
                         items = st.items + page.results.filter { it.id !in known },

@@ -30,11 +30,10 @@ class AbsReaderApp : Application(), Configuration.Provider, SingletonImageLoader
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader {
-        // Covers come from the ABS server and may need the user's token.
         // Covers come from the ABS server: they need the user's token and the account's connection settings.
         val callFactory = okhttp3.Call.Factory { request ->
             val auth = accounts.currentAuth
-            val authed = if (auth != null && request.url.toString().startsWith(auth.serverUrl)) {
+            val authed = if (auth != null && com.absreader.net.isOnServer(request.url, auth.serverUrl)) {
                 request.newBuilder().header("Authorization", "Bearer ${auth.accessToken}").build()
             } else {
                 request

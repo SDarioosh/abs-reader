@@ -66,8 +66,8 @@ class HardcoverTracker @Inject constructor(
     suspend fun completeSignIn(redirect: android.net.Uri) {
         val tokens = auth.completeSignIn(redirect)
         credentials.setHardcover(tokens)
-        val me = graphql("query { me { id username } }").obj("me")?.let { (it as? JsonArray)?.firstOrNull() as? JsonObject }
-        credentials.setHardcover(tokens.copy(userId = me?.int("id"), username = me?.str("username")))
+        // Best effort: if this fails, push() looks the user up later.
+        runCatching { userId() }
     }
 
     override suspend fun disconnect() = auth.signOut()
@@ -99,7 +99,7 @@ class HardcoverTracker @Inject constructor(
 
     override suspend fun push(book: TrackerBook, status: ReadingStatus, progress: Double, previous: PushResult): PushResult {
         val bookId = book.remoteId.toIntOrNull() ?: throw TrackerException.Failed("Invalid Hardcover book id.")
-        val userId = credentials.hardcover()?.userId ?: throw TrackerException.NotConnected(id)
+        val userId = userId()
         val wanted = HardcoverStatus.of(status)
         val editionId = book.editionId?.toIntOrNull()
 
@@ -135,7 +135,8 @@ class HardcoverTracker @Inject constructor(
         var readId = current.readId
         if (status == ReadingStatus.Reading) {
             val pages = current.readPages ?: book.pages
-            if (pages != null && pages > 0) {
+            // A one-page "edition" (a placeholder) has no page between first and last to report.
+            if (pages != null && pages >= 2) {
                 // Reaching the last page would make Hardcover finish the read; leave that to the Read status.
                 val page = (progress * pages).roundToInt().coerceIn(1, pages - 1)
                 readId = if (readId != null) {
@@ -162,6 +163,19 @@ class HardcoverTracker @Inject constructor(
             }
         }
         return PushResult(userBookId = current.id.toString(), readId = readId?.toString())
+    }
+
+    /**
+     * The signed-in user's id. Sign-in stores it, but if that lookup failed (network) the tokens
+     * were saved without it and every push failed with "Connect Hardcover"; look it up now instead.
+     */
+    private suspend fun userId(): Int {
+        val tokens = credentials.hardcover() ?: throw TrackerException.NotConnected(id)
+        tokens.userId?.let { return it }
+        val me = graphql("query { me { id username } }").obj("me")?.let { (it as? JsonArray)?.firstOrNull() as? JsonObject }
+        val userId = me?.int("id") ?: throw TrackerException.Failed("Hardcover didn't say who is signed in.")
+        credentials.hardcover()?.let { credentials.setHardcover(it.copy(userId = userId, username = me.str("username"))) }
+        return userId
     }
 
     private data class UserBook(val id: Int, val statusId: Int?, val readId: Int?, val readPages: Int?)
@@ -214,7 +228,10 @@ class HardcoverTracker @Inject constructor(
                     "Hardcover refused the request. Reconnect Hardcover to grant library access.",
                 )
             }
-            val body = json.parseToJsonElement(response.bodyAsText()).jsonObject
+            // Outages answer with HTML error pages: retry those later instead of failing on the JSON.
+            if (response.status.value >= 500) throw TrackerException.Network(id, java.io.IOException("HTTP ${response.status.value}"))
+            val body = runCatching { json.parseToJsonElement(response.bodyAsText()).jsonObject }.getOrNull()
+                ?: throw TrackerException.Failed("Hardcover returned an unexpected response (HTTP ${response.status.value}).")
             HardcoverParsing.errorMessage(body)?.let { throw TrackerException.Failed("Hardcover: $it") }
             if (response.status.value !in 200..299) throw TrackerException.Failed("Hardcover returned HTTP ${response.status.value}.")
             return body.obj("data") as? JsonObject ?: JsonObject(emptyMap())

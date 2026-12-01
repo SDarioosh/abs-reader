@@ -141,7 +141,7 @@ interface ProgressDao {
     @Query(
         """
         UPDATE progress SET dirty = 0, remoteUpdatedAt = :remoteUpdatedAt
-        WHERE accountId = :accountId AND itemId = :itemId AND localUpdatedAt = :pushedLocalUpdatedAt
+        WHERE accountId = :accountId AND itemId = :itemId AND localUpdatedAt = :pushedLocalUpdatedAt AND dirty = 1
         """
     )
     suspend fun markPushed(accountId: String, itemId: String, pushedLocalUpdatedAt: Long, remoteUpdatedAt: Long)

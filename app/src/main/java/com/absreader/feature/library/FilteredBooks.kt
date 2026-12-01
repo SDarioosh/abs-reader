@@ -65,7 +65,8 @@ class FilteredBooksViewModel @Inject constructor(
         ) { s, p, d -> s to s.items.map { it.toUiBook(client, p, d) } }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), FilteredState() to emptyList())
 
-    fun load(kind: String, id: String) {
+    /** [libraryId] is the library the series or author was picked from; it may not be the saved one. */
+    fun load(kind: String, id: String, libraryId: String? = null) {
         val key = "$kind:$id"
         if (loadedFor == key) return
         loadedFor = key
@@ -73,8 +74,12 @@ class FilteredBooksViewModel @Inject constructor(
             val (account, client) = accounts.activeClient() ?: return@launch
             try {
                 val filter = if (kind == "series") AbsFilter.Series(id) else AbsFilter.Author(id)
-                val libraryId = settings.libraryId(account.id).first() ?: account.defaultLibraryId
-                    ?: client.libraries().firstOrNull { it.mediaType == "book" }?.id ?: error("No library.")
+                val libraryId = libraryId ?: run {
+                    // Same choice as the library screen: a saved or default id only if it's still a book library.
+                    val books = client.libraries().filter { it.mediaType == "book" }
+                    listOf(settings.libraryId(account.id).first(), account.defaultLibraryId)
+                        .firstOrNull { saved -> books.any { it.id == saved } } ?: books.firstOrNull()?.id
+                } ?: error("No library.")
                 val all = mutableListOf<AbsLibraryItem>()
                 var page = 0
                 do {
@@ -102,11 +107,12 @@ fun FilteredBooksScreen(
     kind: String,
     id: String,
     title: String,
+    libraryId: String? = null,
     onBack: () -> Unit,
     openBook: (String) -> Unit,
     viewModel: FilteredBooksViewModel = hiltViewModel(),
 ) {
-    LaunchedEffect(kind, id) { viewModel.load(kind, id) }
+    LaunchedEffect(kind, id) { viewModel.load(kind, id, libraryId) }
     val (state, books) = viewModel.ui.collectAsStateWithLifecycle().value
     Scaffold(
         topBar = {

@@ -103,3 +103,31 @@ class ReadingStatsCalculatorTest {
         assertEquals("2 h 5 min", ReadingStatsCalculator.formatDuration(125 * 60_000L))
     }
 }
+
+class MidnightSplitTest {
+    private val zone = java.time.ZoneId.of("Europe/Berlin")
+    private val min = 60_000L
+
+    private fun session(start: java.time.ZonedDateTime, minutes: Long, durationMs: Long = minutes * min) = ReadingSessionEntity(
+        accountId = "a", itemId = "i", startedAt = start.toInstant().toEpochMilli(),
+        endedAt = start.plusMinutes(minutes).toInstant().toEpochMilli(), durationMs = durationMs,
+        pagesTurned = 10, startProgress = 0.0, endProgress = 0.1,
+    )
+
+    @Test fun `a session across midnight counts on both days`() {
+        val start = java.time.ZonedDateTime.of(2026, 3, 10, 23, 30, 0, 0, zone)
+        val stats = ReadingStatsCalculator.compute(listOf(session(start, 60)), LocalDate.of(2026, 3, 11), zone)
+        assertEquals(30 * min, stats.todayMs)
+        assertEquals(30 * min, stats.last7Days.first { it.date == LocalDate.of(2026, 3, 10) }.durationMs)
+        assertEquals(60 * min, stats.totalMs)
+        assertEquals(2, stats.currentStreak)
+    }
+
+    @Test fun `parts add up exactly over a DST change`() {
+        // 29 March 2026: clocks go forward in Berlin.
+        val start = java.time.ZonedDateTime.of(2026, 3, 28, 22, 0, 0, 0, zone)
+        val parts = ReadingStatsCalculator.splitByDay(session(start, 240, durationMs = 123_457), zone)
+        assertEquals(123_457L, parts.values.sum())
+        assertEquals(setOf(LocalDate.of(2026, 3, 28), LocalDate.of(2026, 3, 29)), parts.keys)
+    }
+}

@@ -10,7 +10,9 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.OutgoingContent
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import io.ktor.utils.io.writeFully
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -85,6 +87,18 @@ class AbsClientTest {
         assertEquals("refresh-2", tokens.refresh)
     }
 
+    @Test fun `reports the server's Date header for clock skew`() = runTest {
+        val engine = MockEngine {
+            respond("""{"libraries":[]}""", HttpStatusCode.OK,
+                headersOf(HttpHeaders.ContentType to listOf("application/json"), HttpHeaders.Date to listOf("Sun, 06 Nov 1994 08:49:37 GMT")))
+        }
+        var seen: String? = null
+        var at = 0L
+        AbsClient("https://abs.test", client(engine), MemoryTokens("t", null)) { date, localMs -> seen = date; at = localMs }.libraries()
+        assertEquals("Sun, 06 Nov 1994 08:49:37 GMT", seen)
+        assertTrue(at > 0)
+    }
+
     @Test(expected = AbsException.Unauthorized::class)
     fun `legacy token without refresh surfaces unauthorized`() = runTest {
         val engine = MockEngine { respond("no", HttpStatusCode.Unauthorized) }
@@ -143,5 +157,37 @@ class AbsClientTest {
         assertEquals(bytes.size.toLong(), dest.length())
         assertEquals(bytes.size.toLong(), last)
         assertTrue(!File(dir, "book.epub.part").exists())
+    }
+
+    @Test fun `failed download leaves no partial file`() = runTest {
+        val engine = MockEngine {
+            // The connection drops after part of the body.
+            val body = io.ktor.utils.io.ByteChannel(autoFlush = true)
+            kotlinx.coroutines.GlobalScope.launch {
+                body.writeFully(ByteArray(100_000))
+                body.cancel(java.io.IOException("connection reset"))
+            }
+            respond(body, HttpStatusCode.OK, headersOf(HttpHeaders.ContentLength, "500000"))
+        }
+        val dir = Files.createTempDirectory("abs").toFile()
+        val dest = File(dir, "book.epub")
+        val error = runCatching {
+            AbsClient("https://abs.test", client(engine), MemoryTokens("t", null)).downloadEbook("i", dest) { _, _ -> }
+        }.exceptionOrNull()
+        assertTrue("got $error", error is AbsException)
+        assertTrue(!dest.exists())
+        assertTrue("partial file left behind", !File(dir, "book.epub.part").exists())
+    }
+
+    @Test fun `unwritable destination is a storage error, not a network error`() = runTest {
+        val engine = MockEngine { respond(ByteArray(10), HttpStatusCode.OK) }
+        val dir = Files.createTempDirectory("abs").toFile()
+        // A directory where the temp file should go makes opening it fail like a full disk would.
+        File(dir, "book.epub.part").mkdirs()
+        File(dir, "book.epub.part/x").writeText("x")
+        val error = runCatching {
+            AbsClient("https://abs.test", client(engine), MemoryTokens("t", null)).downloadEbook("i", File(dir, "book.epub")) { _, _ -> }
+        }.exceptionOrNull()
+        assertTrue("got $error", error is AbsException.Storage)
     }
 }

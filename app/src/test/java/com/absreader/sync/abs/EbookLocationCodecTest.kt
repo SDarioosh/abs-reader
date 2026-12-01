@@ -40,6 +40,38 @@ class EbookLocationCodecTest {
         assertNull(EbookLocationCodec.cssSelector("epubcfi(/6/2!)"))
     }
 
+    @Test fun `range CFIs from epub-js use their common parent`() {
+        val range = "epubcfi(/6/4!/4/2,/1:0,/1:20)"
+        assertEquals(1, EbookLocationCodec.spineIndex(range))
+        assertEquals(":root > :nth-child(2) > :nth-child(1)", EbookLocationCodec.cssSelector(range))
+        assertEquals(":root > :nth-child(2) > :nth-child(3)", EbookLocationCodec.cssSelector("epubcfi(/6/10[ch3]!/4/6,/1:5,/3:2)"))
+    }
+
+    @Test fun `id assertions with escaped and special characters`() {
+        assertEquals(1, EbookLocationCodec.spineIndex("epubcfi(/6/4[a^]b]!/4)"))
+        assertEquals("a]b", EbookLocationCodec.spineIdref("epubcfi(/6/4[a^]b]!/4)"))
+        assertEquals(2, EbookLocationCodec.spineIndex("epubcfi(/6/6[ch(1)]!/4/2)"))
+        assertEquals("ch(1)", EbookLocationCodec.spineIdref("epubcfi(/6/6[ch(1)]!/4/2)"))
+        assertEquals(":root > :nth-child(2) > :nth-child(1)", EbookLocationCodec.cssSelector("epubcfi(/6/6[ch(1)]!/4[b,o;dy]/2[p^]1]/1:0)"))
+        assertEquals("x", EbookLocationCodec.spineIdref("epubcfi(/6/2[x;s=b]!/4)"))
+    }
+
+    @Test fun `writes the itemref id as epub-js does`() {
+        assertEquals("epubcfi(/6/4[chap01]!/4/2)", EbookLocationCodec.buildCfi(1, "/4/2", idref = "chap01"))
+        assertEquals("epubcfi(/6/4!/4)", EbookLocationCodec.buildCfi(1, null, idref = "bad id]"))
+    }
+
+    @Test fun `garbage is rejected without throwing`() {
+        for (bad in listOf(
+            "", "epubcfi(", "epubcfi()", "epubcfi(/6)", "epubcfi(/6/abc!/4)", "epubcfi(/6/4[unterminated!/4)",
+            "epubcfi(/6/99999999999999999999!/4)", "epubcfi(/4/4!/4)", "epubcfi(/6/0!/4)", "cfi(/6/4!/4)",
+            "epubcfi(/6/4!/4", "{\"cfi\":1}", "epubcfi(/6/4!/4/x)",
+        )) {
+            assertNull(bad, EbookLocationCodec.spineIndex(bad))
+            assertNull(bad, EbookLocationCodec.cssSelector(bad))
+        }
+    }
+
     @Test fun `pdf pages`() {
         assertEquals("12", EbookLocationCodec.pdfLocation(12))
         assertEquals("1", EbookLocationCodec.pdfLocation(0))
