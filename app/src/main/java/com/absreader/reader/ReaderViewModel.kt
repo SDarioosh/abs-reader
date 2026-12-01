@@ -80,6 +80,7 @@ class ReaderViewModel @Inject constructor(
                 if (change.accountId != session.accountId || change.itemId != session.itemId) return@collect
                 val target = LocatorResolver.initialLocator(
                     session.publication, session.format, session.positions, progress.get(session.accountId, session.itemId),
+                    session.spine,
                 ) ?: return@collect
                 _remoteJump.value = RemoteJump(target, change.progress)
             }
@@ -336,10 +337,11 @@ class ReaderViewModel @Inject constructor(
                 val publication = opener.open(asset, allowUserInteraction = false)
                     .getOrElse { throw IllegalStateException("Couldn't open this book: ${it.message}") }
                 val positions = publication.positions()
+                val spine = if (format == BookFormat.Epub) EpubSpine.read(publication) else EpubSpine.fromReadingOrder(publication)
                 val initial = LocatorResolver.initialLocator(
-                    publication, format, positions, progress.get(account.id, itemId),
+                    publication, format, positions, progress.get(account.id, itemId), spine,
                 )
-                ReaderSession(account.id, itemId, book.title, format, publication, positions, initial)
+                ReaderSession(account.id, itemId, book.title, format, publication, positions, initial, spine)
             }
             sessions.set(session)
             books.markOpened(account.id, itemId)
@@ -360,8 +362,7 @@ class ReaderViewModel @Inject constructor(
         val session = (state.value as? ReaderState.Ready)?.session ?: return
         session.lastLocator = locator
         val location = when (session.format) {
-            BookFormat.Epub -> LocatorResolver.spineIndex(session.publication, locator)
-                .takeIf { it >= 0 }?.let { EbookLocationCodec.buildCfi(it, elementPath) }
+            BookFormat.Epub -> LocatorResolver.cfiFor(session.publication, session.spine, locator, elementPath)
             BookFormat.Pdf, BookFormat.Cbz -> LocatorResolver.pageLocation(locator)
         }
         val total = locator.locations.totalProgression ?: 0.0

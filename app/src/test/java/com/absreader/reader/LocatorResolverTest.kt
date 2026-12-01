@@ -137,4 +137,11 @@ class LocatorResolverTest {
             assertEquals(spineOf(p), EbookLocationCodec.spineIndex(cfi))
         }
     }
+
+    @Test fun `CFI past the end of the spine falls back to the percentage`() {
+        val locator = LocatorResolver.initialLocator(publication, BookFormat.Epub, positions, progress("epubcfi(/6/40!/4)", 0.5))
+        assertNotNull(locator)
+        val total = locator!!.locations.totalProgression!!
+        assertTrue("got $total", total in 0.4..0.6)
+    }
 }

@@ -15,6 +15,8 @@ class ReaderSession(
     val publication: Publication,
     val positions: List<Locator>,
     @Volatile var lastLocator: Locator?,
+    /** OPF spine for CFIs (EPUB); the reading order for other formats. */
+    val spine: EpubSpine = EpubSpine.fromReadingOrder(publication),
 ) {
     fun close() = publication.close()
 

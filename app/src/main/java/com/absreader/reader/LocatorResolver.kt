@@ -16,6 +16,8 @@ object LocatorResolver {
         format: BookFormat,
         positions: List<Locator>,
         progress: ProgressEntity?,
+        /** The OPF spine; CFI indexes count its non-linear items. Defaults to the reading order. */
+        spine: EpubSpine = EpubSpine.fromReadingOrder(publication),
     ): Locator? {
         if (progress == null) return null
         progress.locatorJson?.let { json ->
@@ -25,8 +27,7 @@ object LocatorResolver {
         if (positions.isEmpty()) return null
         return when (format) {
             BookFormat.Epub -> {
-                val spine = EbookLocationCodec.spineIndex(progress.ebookLocation)
-                val href = spine?.let { publication.readingOrder.getOrNull(it)?.url() }
+                val href = chapterHref(publication, spine, progress.ebookLocation)
                 val inChapter = href?.let { h -> positions.filter { it.href.isEquivalent(h) } }.orEmpty()
                 when {
                     inChapter.isEmpty() -> nearest(positions, progress.progress)
@@ -39,6 +40,27 @@ object LocatorResolver {
                     ?: nearest(positions, progress.progress)
             }
         }
+    }
+
+    /**
+     * The reading-order resource a CFI points at. The id assertion wins over the index when it names
+     * a spine item. A CFI into a non-linear item (cover, notes) opens the next item that Readium shows.
+     * Null when the CFI is missing, malformed or past the end of the spine.
+     */
+    private fun chapterHref(publication: Publication, spine: EpubSpine, cfi: String?): org.readium.r2.shared.util.Url? {
+        val index = EbookLocationCodec.spineIdref(cfi)?.let { id -> spine.idrefs.indexOf(id).takeIf { it >= 0 } }
+            ?: EbookLocationCodec.spineIndex(cfi)
+            ?: return null
+        if (index !in 0 until spine.size) return null
+        return (index until spine.size).asSequence()
+            .mapNotNull { i -> publication.readingOrder.firstOrNull { it.url().isEquivalent(spine.hrefs[i]) }?.url() }
+            .firstOrNull()
+    }
+
+    /** The epub.js CFI for [locator], numbered by the OPF spine. Null if its resource isn't in the spine. */
+    fun cfiFor(publication: Publication, spine: EpubSpine, locator: Locator, elementPath: String?): String? {
+        val index = spine.indexOf(locator.href).takeIf { it >= 0 } ?: return null
+        return EbookLocationCodec.buildCfi(index, elementPath, spine.idrefs.getOrNull(index))
     }
 
     private fun nearest(positions: List<Locator>, progression: Double): Locator =
