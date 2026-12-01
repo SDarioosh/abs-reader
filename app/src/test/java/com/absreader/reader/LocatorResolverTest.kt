@@ -16,6 +16,7 @@ import org.junit.runner.RunWith
 import org.readium.r2.shared.publication.Locator
 import org.readium.r2.shared.publication.Publication
 import org.readium.r2.shared.publication.services.positions
+import org.readium.r2.shared.publication.services.search.search
 import org.readium.r2.shared.util.asset.AssetRetriever
 import org.readium.r2.shared.util.getOrElse
 import org.readium.r2.shared.util.http.DefaultHttpClient
@@ -104,6 +105,30 @@ class LocatorResolverTest {
         val locator = LocatorResolver.initialLocator(publication, BookFormat.Epub, positions, progress(null, 1.0, finished = true))
         assertNotNull(locator)
         assertEquals(positions.last().locations.position, locator!!.locations.position)
+    }
+
+    @OptIn(org.readium.r2.shared.ExperimentalReadiumApi::class)
+    @Test fun `full-text search finds text in the right chapter`() = runBlocking {
+        val iterator = publication.search("Paragraph 3 of chapter 4")!!
+        val results = mutableListOf<Locator>()
+        while (true) {
+            val page = iterator.next().getOrElse { error("search failed: $it") } ?: break
+            results += page.locators
+        }
+        iterator.close()
+        assertEquals(1, results.size)
+        assertEquals(3, spineOf(results.single()))
+        assertEquals("Paragraph 3 of chapter 4", results.single().text.highlight)
+    }
+
+    @Test fun `bookmarks match the same page only`() {
+        fun bookmark(l: Locator) = com.absreader.data.db.AnnotationEntity(
+            accountId = "a", itemId = "i", type = com.absreader.data.db.AnnotationType.Bookmark,
+            locatorJson = l.toJSON().toString(), createdAt = 0, updatedAt = 0,
+        )
+        val page = positions[5]
+        assertTrue(Annotations.samePage(bookmark(page), page))
+        assertTrue(!Annotations.samePage(bookmark(page), positions[6]))
     }
 
     @Test fun `CFI we write for a position points back to its chapter`() {

@@ -15,7 +15,14 @@ import com.absreader.sync.abs.EbookLocationCodec
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import com.absreader.data.db.AnnotationEntity
+import com.absreader.data.db.AnnotationType
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import org.readium.r2.shared.publication.services.search.search
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -50,6 +57,10 @@ class ReaderViewModel @Inject constructor(
     private val sessions: ReaderSessions,
     private val syncScheduler: ProgressSyncScheduler,
     private val settings: SettingsRepository,
+    private val annotationRepo: com.absreader.annotations.AnnotationRepository,
+    private val sessionDao: com.absreader.data.db.ReadingSessionDao,
+    val tts: com.absreader.tts.TtsController,
+    private val dictionary: com.absreader.lookup.DictionaryClient,
 ) : ViewModel() {
     private val itemId: String = checkNotNull(savedState[ReaderActivity.EXTRA_ITEM_ID])
 
@@ -61,6 +72,221 @@ class ReaderViewModel @Inject constructor(
 
     init {
         viewModelScope.launch { open() }
+    }
+
+    // --- annotations ---------------------------------------------------------------------
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val annotations: StateFlow<List<AnnotationEntity>> = _state.flatMapLatest { s ->
+        if (s is ReaderState.Ready) annotationRepo.observe(s.session.accountId, s.session.itemId) else flowOf(emptyList())
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** Annotation whose editor sheet is open. */
+    private val _editing = MutableStateFlow<Long?>(null)
+    val editing: StateFlow<Long?> = _editing.asStateFlow()
+
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val messages: SharedFlow<String> = _messages
+
+    private val ready get() = (state.value as? ReaderState.Ready)?.session
+
+    fun bookmarkAt(locator: Locator?): AnnotationEntity? {
+        locator ?: return null
+        return annotations.value.firstOrNull { it.type == AnnotationType.Bookmark && Annotations.samePage(it, locator) }
+    }
+
+    fun toggleBookmark(locator: Locator) {
+        val session = ready ?: return
+        viewModelScope.launch {
+            val existing = bookmarkAt(locator)
+            if (existing != null) {
+                annotationRepo.delete(existing.id)
+                _messages.tryEmit("Bookmark removed")
+            } else {
+                annotationRepo.add(
+                    session.accountId, session.itemId, AnnotationType.Bookmark,
+                    locatorJson = locator.toJSON().toString(),
+                    progression = locator.locations.totalProgression ?: 0.0,
+                    text = Annotations.snippet(locator),
+                    chapter = session.chapterTitle(locator),
+                )
+                _messages.tryEmit("Page bookmarked")
+            }
+        }
+    }
+
+    fun addHighlight(locator: Locator, color: Int, openEditor: Boolean) {
+        val session = ready ?: return
+        viewModelScope.launch {
+            val id = annotationRepo.add(
+                session.accountId, session.itemId, AnnotationType.Highlight,
+                locatorJson = locator.toJSON().toString(),
+                progression = locator.locations.totalProgression ?: 0.0,
+                text = locator.text.highlight,
+                chapter = session.chapterTitle(locator),
+                color = color,
+            )
+            if (openEditor) _editing.value = id
+        }
+    }
+
+    fun editAnnotation(id: Long?) {
+        _editing.value = id
+    }
+
+    fun updateAnnotation(annotation: AnnotationEntity) {
+        viewModelScope.launch { annotationRepo.update(annotation) }
+    }
+
+    fun deleteAnnotation(id: Long) {
+        _editing.value = null
+        viewModelScope.launch { annotationRepo.delete(id) }
+    }
+
+    suspend fun exportMarkdown(): String {
+        val session = ready ?: return ""
+        return com.absreader.annotations.AnnotationExport.toMarkdown(exportBook(session), annotationRepo.getAll(session.accountId, session.itemId))
+    }
+
+    suspend fun exportJson(): String {
+        val session = ready ?: return ""
+        return com.absreader.annotations.AnnotationExport.toJson(exportBook(session), annotationRepo.getAll(session.accountId, session.itemId))
+    }
+
+    private suspend fun exportBook(session: ReaderSession) = com.absreader.annotations.ExportedBook(
+        session.itemId, session.title, books.get(session.accountId, session.itemId)?.author,
+    )
+
+    fun importJson(content: String) {
+        val session = ready ?: return
+        viewModelScope.launch {
+            val message = try {
+                val added = annotationRepo.import(session.accountId, session.itemId, content)
+                if (added == 0) "Nothing new to import" else "Imported $added notes and bookmarks"
+            } catch (e: IllegalArgumentException) {
+                e.message ?: "Couldn't import that file."
+            }
+            _messages.tryEmit(message)
+        }
+    }
+
+    // --- search ----------------------------------------------------------------------------
+
+    private val _search = MutableStateFlow(SearchState())
+    val search: StateFlow<SearchState> = _search.asStateFlow()
+    private var searchJob: kotlinx.coroutines.Job? = null
+
+    @OptIn(org.readium.r2.shared.ExperimentalReadiumApi::class)
+    fun search(query: String) {
+        val session = ready ?: return
+        searchJob?.cancel()
+        if (query.isBlank()) {
+            _search.value = SearchState()
+            return
+        }
+        _search.value = SearchState(query = query, running = true)
+        searchJob = viewModelScope.launch(Dispatchers.Default) {
+            val iterator = session.publication.search(query)
+            if (iterator == null) {
+                _search.value = SearchState(query, error = "This book can't be searched.")
+                return@launch
+            }
+            try {
+                val results = mutableListOf<Locator>()
+                while (results.size < MAX_SEARCH_RESULTS) {
+                    val page = iterator.next().getOrElse {
+                        _search.value = _search.value.copy(running = false, error = "Search failed.")
+                        return@launch
+                    } ?: break
+                    results += page.locators
+                    _search.value = SearchState(query, running = true, results = results.toList())
+                }
+                _search.value = SearchState(query, running = false, results = results.take(MAX_SEARCH_RESULTS),
+                    truncated = results.size >= MAX_SEARCH_RESULTS)
+            } finally {
+                iterator.close()
+            }
+        }
+    }
+
+    private val _searchOpen = MutableStateFlow(false)
+    val searchOpen: StateFlow<Boolean> = _searchOpen.asStateFlow()
+
+    fun openSearch(query: String = "") {
+        _searchOpen.value = true
+        if (query.isNotBlank()) search(query)
+    }
+
+    /** Closes the search sheet but keeps results, so reopening shows them again. */
+    fun closeSearch() {
+        _searchOpen.value = false
+    }
+
+    fun clearSearch() {
+        searchJob?.cancel()
+        _search.value = SearchState()
+    }
+
+    // --- dictionary --------------------------------------------------------------------------
+
+    private val _lookup = MutableStateFlow<LookupState?>(null)
+    val lookup: StateFlow<LookupState?> = _lookup.asStateFlow()
+
+    fun lookup(text: String) {
+        val session = ready ?: return
+        val language = session.publication.metadata.languages.firstOrNull()
+        _lookup.value = LookupState(text.trim(), null)
+        viewModelScope.launch {
+            val result = dictionary.lookup(text, language)
+            if (_lookup.value?.text == text.trim()) _lookup.value = LookupState(text.trim(), result)
+        }
+    }
+
+    fun dismissLookup() {
+        _lookup.value = null
+    }
+
+    // --- text to speech ----------------------------------------------------------------------
+
+    fun startTts(from: Locator?) {
+        val session = ready ?: return
+        viewModelScope.launch {
+            val current = readerSettings.value
+            tts.start(session.itemId, session.publication, from, current.ttsSpeed, current.ttsPitch)
+        }
+    }
+
+    fun setTtsSpeed(speed: Double) {
+        tts.setSpeed(speed)
+        updateSettings { it.copy(ttsSpeed = speed) }
+    }
+
+    fun setTtsPitch(pitch: Double) {
+        tts.setPitch(pitch)
+        updateSettings { it.copy(ttsPitch = pitch) }
+    }
+
+    // --- reading stats -----------------------------------------------------------------------
+
+    private var tracker: com.absreader.stats.ReadingSessionTracker? = null
+
+    fun onReaderVisible() {
+        val session = ready ?: return
+        val t = tracker ?: com.absreader.stats.ReadingSessionTracker(session.accountId, session.itemId).also { tracker = it }
+        t.start(System.currentTimeMillis(), session.lastLocator?.locations?.totalProgression ?: 0.0)
+    }
+
+    fun onReaderHidden() {
+        tracker?.stop(System.currentTimeMillis())?.let(::saveReadingSession)
+    }
+
+    fun onPageTurn(locator: Locator) {
+        tracker?.onPageTurn(System.currentTimeMillis(), locator.locations.totalProgression ?: 0.0)
+            ?.let(::saveReadingSession)
+    }
+
+    private fun saveReadingSession(entity: com.absreader.data.db.ReadingSessionEntity) {
+        viewModelScope.launch { sessionDao.insert(entity) }
     }
 
     private suspend fun open() {
@@ -142,6 +368,42 @@ class ReaderViewModel @Inject constructor(
     fun flush() = syncScheduler.schedulePush(delaySeconds = 0)
 
     fun closeSession() {
-        (state.value as? ReaderState.Ready)?.session?.let(sessions::close)
+        val session = ready ?: return
+        // Keep the publication open while it's being read aloud in the background.
+        if (tts.state.value.itemId != session.itemId) sessions.close(session)
     }
+
+    companion object {
+        const val MAX_SEARCH_RESULTS = 500
+    }
+}
+
+data class SearchState(
+    val query: String = "",
+    val running: Boolean = false,
+    val results: List<Locator> = emptyList(),
+    val truncated: Boolean = false,
+    val error: String? = null,
+)
+
+/** [result] is null while loading. */
+data class LookupState(val text: String, val result: com.absreader.lookup.LookupResult?)
+
+object Annotations {
+    val highlightColors = listOf(0xFFFFE066.toInt(), 0xFF9BE08A.toInt(), 0xFF8EC5FF.toInt(), 0xFFFF9EC4.toInt(), 0xFFC7A3FF.toInt())
+
+    /** Same page: same resource and position, or very close progression when positions are missing. */
+    fun samePage(annotation: AnnotationEntity, locator: Locator): Boolean {
+        val saved = runCatching { Locator.fromJSON(org.json.JSONObject(annotation.locatorJson)) }.getOrNull() ?: return false
+        if (!saved.href.removeFragment().isEquivalent(locator.href.removeFragment())) return false
+        val a = saved.locations.position
+        val b = locator.locations.position
+        if (a != null && b != null) return a == b
+        val pa = saved.locations.progression ?: return false
+        val pb = locator.locations.progression ?: return false
+        return kotlin.math.abs(pa - pb) < 0.01
+    }
+
+    fun snippet(locator: Locator): String? =
+        (locator.text.highlight ?: locator.text.after)?.trim()?.replace(Regex("\\s+"), " ")?.take(160)?.ifBlank { null }
 }

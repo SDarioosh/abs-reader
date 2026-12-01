@@ -1,15 +1,30 @@
 package com.absreader.data.db
 
+import androidx.room.AutoMigration
 import androidx.room.Database
 import androidx.room.RoomDatabase
+import androidx.room.TypeConverter
+import androidx.room.TypeConverters
+
+class Converters {
+    @TypeConverter fun fromType(type: AnnotationType): String = type.name
+    @TypeConverter fun toType(value: String): AnnotationType = AnnotationType.valueOf(value)
+}
 
 @Database(
-    entities = [AccountEntity::class, BookEntity::class, ProgressEntity::class],
-    version = 1,
+    entities = [
+        AccountEntity::class, BookEntity::class, ProgressEntity::class,
+        AnnotationEntity::class, ReadingSessionEntity::class,
+    ],
+    version = 2,
     exportSchema = true,
+    autoMigrations = [AutoMigration(from = 1, to = 2)],
 )
+@TypeConverters(Converters::class)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun accountDao(): AccountDao
     abstract fun bookDao(): BookDao
     abstract fun progressDao(): ProgressDao
+    abstract fun annotationDao(): AnnotationDao
+    abstract fun readingSessionDao(): ReadingSessionDao
 }

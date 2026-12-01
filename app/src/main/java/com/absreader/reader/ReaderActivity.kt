@@ -39,7 +39,15 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
+import androidx.activity.result.contract.ActivityResultContracts
+import com.absreader.data.db.AnnotationType
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import org.json.JSONObject
+import org.readium.r2.navigator.DecorableNavigator
+import org.readium.r2.navigator.Decoration
 import org.readium.r2.navigator.OverflowableNavigator
+import org.readium.r2.navigator.SelectableNavigator
 import org.readium.r2.navigator.VisualNavigator
 import org.readium.r2.navigator.epub.EpubNavigatorFragment
 import org.readium.r2.navigator.input.InputListener
@@ -62,6 +70,21 @@ class ReaderActivity : AppCompatActivity() {
     private var chromeVisible by mutableStateOf(false)
     private var navigator by mutableStateOf<VisualNavigator?>(null)
     private var listenersAttachedTo: VisualNavigator? = null
+    private val selectionMenu = SelectionMenu { action -> lifecycleScope.launch { onSelectionAction(action) } }
+
+    private val saveJson = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        uri ?: return@registerForActivityResult
+        lifecycleScope.launch {
+            val json = viewModel.exportJson()
+            runCatching { contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) } }
+        }
+    }
+
+    private val openJson = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri ?: return@registerForActivityResult
+        val content = runCatching { contentResolver.openInputStream(uri)?.use { String(it.readBytes()) } }.getOrNull()
+        if (content != null) viewModel.importJson(content)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // The navigator fragment must be recreated with a factory, so set one before super.onCreate.
@@ -71,7 +94,8 @@ class ReaderActivity : AppCompatActivity() {
         val existing = deps.sessions().current?.takeIf { it.itemId == itemId }
         if (existing != null && savedInstanceState != null) {
             val settings = kotlinx.coroutines.runBlocking { deps.settings().currentReaderSettings() }
-            supportFragmentManager.fragmentFactory = NavigatorFactories.fragmentFactory(this, existing, settings)
+            supportFragmentManager.fragmentFactory =
+                NavigatorFactories.fragmentFactory(this, existing, settings, selectionMenu)
             super.onCreate(savedInstanceState)
         } else {
             super.onCreate(null)
@@ -93,6 +117,7 @@ class ReaderActivity : AppCompatActivity() {
                         onHideChrome = { setChrome(false) },
                         onGo = ::goTo,
                         onGoLink = ::goTo,
+                        actions = overlayActions,
                     )
                 }
             }
@@ -119,7 +144,7 @@ class ReaderActivity : AppCompatActivity() {
         var fragment = supportFragmentManager.findFragmentByTag(NavigatorFactories.TAG)
         if (fragment == null) {
             supportFragmentManager.fragmentFactory =
-                NavigatorFactories.fragmentFactory(this, session, viewModel.readerSettings.value)
+                NavigatorFactories.fragmentFactory(this, session, viewModel.readerSettings.value, selectionMenu)
             supportFragmentManager.commitNow {
                 add(R.id.reader_container, NavigatorFactories.fragmentClass(session.format), Bundle(), NavigatorFactories.TAG)
             }
@@ -131,11 +156,125 @@ class ReaderActivity : AppCompatActivity() {
             listenersAttachedTo = nav
             attachInput(nav)
             observeLocator(nav, session)
+            observeDecorations(nav)
+            viewModel.onReaderVisible()
         }
         applySettings(viewModel.readerSettings.value)
     }
 
     /** Edge taps turn pages (when enabled); a tap in the middle, or any tap while controls show, toggles them. */
+    private val overlayActions = object : ReaderOverlayActions {
+        override fun showSearchResult(locator: Locator) {
+            goTo(locator)
+            setChrome(false)
+            lifecycleScope.launch {
+                (navigator as? DecorableNavigator)?.applyDecorations(
+                    listOf(Decoration("search", locator, Decoration.Style.Underline(tint = SEARCH_TINT))), GROUP_SEARCH,
+                )
+            }
+        }
+
+        override fun clearSearchHighlight() {
+            lifecycleScope.launch { (navigator as? DecorableNavigator)?.applyDecorations(emptyList(), GROUP_SEARCH) }
+        }
+
+        override fun shareMarkdown() {
+            lifecycleScope.launch {
+                val text = viewModel.exportMarkdown()
+                val intent = Intent(Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(Intent.EXTRA_SUBJECT, "Notes: ${title()}")
+                    .putExtra(Intent.EXTRA_TEXT, text)
+                startActivity(Intent.createChooser(intent, "Share notes"))
+            }
+        }
+
+        override fun backupJson() = saveJson.launch("${title().take(60)} notes.json")
+
+        override fun restoreJson() = openJson.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
+
+        override fun openExternal(url: String) {
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
+        }
+
+        override fun processText(text: String) {
+            val intent = Intent(Intent.ACTION_PROCESS_TEXT).setType("text/plain")
+                .putExtra(Intent.EXTRA_PROCESS_TEXT, text)
+                .putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true)
+            runCatching { startActivity(Intent.createChooser(intent, "Look up with")) }
+        }
+
+        override fun startTts() {
+            // Start reading aloud from the first element on screen when possible.
+            lifecycleScope.launch {
+                val nav = navigator
+                val from = (nav as? VisualNavigator)?.let { runCatching { it.firstVisibleElementLocator() }.getOrNull() }
+                    ?: nav?.currentLocator?.value
+                viewModel.startTts(from)
+            }
+        }
+    }
+
+    private fun title() = (viewModel.state.value as? ReaderState.Ready)?.session?.title ?: "Book"
+
+    private suspend fun onSelectionAction(action: SelectionAction) {
+        val nav = navigator as? SelectableNavigator ?: return
+        val selection = nav.currentSelection() ?: return
+        val text = selection.locator.text.highlight.orEmpty()
+        when (action) {
+            SelectionAction.Highlight -> viewModel.addHighlight(selection.locator, Annotations.highlightColors.first(), openEditor = false)
+            SelectionAction.Note -> viewModel.addHighlight(selection.locator, Annotations.highlightColors.first(), openEditor = true)
+            SelectionAction.Define -> viewModel.lookup(text)
+            SelectionAction.Search -> viewModel.openSearch(text)
+            SelectionAction.Copy -> {
+                val clipboard = getSystemService(android.content.ClipboardManager::class.java)
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Selection", text))
+            }
+        }
+        nav.clearSelection()
+    }
+
+    private fun observeDecorations(nav: VisualNavigator) {
+        val decorable = nav as? DecorableNavigator ?: return
+        decorable.addDecorationListener(GROUP_HIGHLIGHTS, object : DecorableNavigator.Listener {
+            override fun onDecorationActivated(event: DecorableNavigator.OnActivatedEvent): Boolean {
+                viewModel.editAnnotation(event.decoration.id.toLongOrNull())
+                return true
+            }
+        })
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                viewModel.annotations.collectLatest { list ->
+                    val decorations = list.filter { it.type == AnnotationType.Highlight }.mapNotNull { a ->
+                        val locator = runCatching { Locator.fromJSON(JSONObject(a.locatorJson)) }.getOrNull()
+                            ?: return@mapNotNull null
+                        Decoration(a.id.toString(), locator, Decoration.Style.Highlight(tint = a.color ?: Annotations.highlightColors.first()))
+                    }
+                    decorable.applyDecorations(decorations, GROUP_HIGHLIGHTS)
+                }
+            }
+        }
+        // Follow the sentence being read aloud.
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                viewModel.tts.state
+                    .map { s -> s.utteranceLocator.takeIf { s.active && s.itemId == currentItemId() } }
+                    .distinctUntilChanged()
+                    .collectLatest { locator ->
+                        if (locator == null) {
+                            decorable.applyDecorations(emptyList(), GROUP_TTS)
+                        } else {
+                            decorable.applyDecorations(
+                                listOf(Decoration("tts", locator, Decoration.Style.Highlight(tint = TTS_TINT))), GROUP_TTS,
+                            )
+                            if (!chromeVisible) nav.go(locator, animated = false)
+                        }
+                    }
+            }
+        }
+    }
+
+    private fun currentItemId() = (viewModel.state.value as? ReaderState.Ready)?.session?.itemId
+
     private fun attachInput(nav: VisualNavigator) {
         nav.addInputListener(object : InputListener {
             override fun onTap(event: TapEvent): Boolean {
@@ -160,6 +299,7 @@ class ReaderActivity : AppCompatActivity() {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 nav.currentLocator
                     .distinctUntilChanged { a, b -> a.locations == b.locations && a.href == b.href }
+                    .onEach { viewModel.onPageTurn(it) }
                     .debounce(1_000)
                     .collectLatest { locator ->
                         val path = if (session.format == BookFormat.Epub) elementPath(nav) else null
@@ -219,8 +359,14 @@ class ReaderActivity : AppCompatActivity() {
         return super.onKeyDown(keyCode, event)
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (navigator != null) viewModel.onReaderVisible()
+    }
+
     override fun onStop() {
         super.onStop()
+        viewModel.onReaderHidden()
         viewModel.flush()
     }
 
@@ -232,6 +378,11 @@ class ReaderActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_ITEM_ID = "itemId"
         private const val EDGE = 0.25f
+        private const val GROUP_HIGHLIGHTS = "highlights"
+        private const val GROUP_SEARCH = "search"
+        private const val GROUP_TTS = "tts"
+        private const val SEARCH_TINT = 0xFFFF7043.toInt()
+        private const val TTS_TINT = 0x6681D4FA
 
         fun intent(context: Context, itemId: String): Intent =
             Intent(context, ReaderActivity::class.java).putExtra(EXTRA_ITEM_ID, itemId)

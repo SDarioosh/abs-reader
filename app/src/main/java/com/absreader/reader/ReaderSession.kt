@@ -17,6 +17,16 @@ class ReaderSession(
     @Volatile var lastLocator: Locator?,
 ) {
     fun close() = publication.close()
+
+    private val toc: List<org.readium.r2.shared.publication.Link> by lazy {
+        fun flatten(links: List<org.readium.r2.shared.publication.Link>): List<org.readium.r2.shared.publication.Link> =
+            links.flatMap { listOf(it) + flatten(it.children) }
+        flatten(publication.tableOfContents)
+    }
+
+    /** Title of the chapter containing [locator], from the locator or the table of contents. */
+    fun chapterTitle(locator: Locator): String? =
+        locator.title ?: toc.lastOrNull { it.url().removeFragment().isEquivalent(locator.href.removeFragment()) }?.title
 }
 
 @Singleton

@@ -79,6 +79,7 @@ data class BookDetailState(
     val progress: ProgressEntity? = null,
     val download: DownloadState = DownloadState.Idle,
     val coverUrl: String? = null,
+    val readingMs: Long = 0,
 ) {
     val title get() = item?.media?.metadata?.title ?: cached?.title ?: ""
     val format get() = item?.media?.resolvedEbookFormat ?: cached?.ebookFormat
@@ -93,6 +94,7 @@ class BookDetailViewModel @Inject constructor(
     private val books: BookRepository,
     private val progress: ProgressRepository,
     private val downloads: Downloads,
+    private val sessions: com.absreader.data.db.ReadingSessionDao,
 ) : ViewModel() {
     private val remote = MutableStateFlow<Triple<Boolean, String?, AbsLibraryItem?>>(Triple(true, null, null))
     private val itemId = MutableStateFlow<String?>(null)
@@ -108,8 +110,9 @@ class BookDetailViewModel @Inject constructor(
             books.observe(account.id, id),
             progress.observe(account.id, id),
             downloads.observe(account.id, id),
-        ) { (loading, error, item), cached, p, d ->
-            BookDetailState(loading, error, item, cached, p, d, accounts.client(account).coverUrl(id, 800))
+            sessions.observeBookTime(account.id, id),
+        ) { (loading, error, item), cached, p, d, readingMs ->
+            BookDetailState(loading, error, item, cached, p, d, accounts.client(account).coverUrl(id, 800), readingMs)
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BookDetailState())
 
@@ -257,7 +260,12 @@ private fun DetailContent(
             Column {
                 LinearProgressIndicator(progress = { p.progress.toFloat() }, modifier = Modifier.fillMaxWidth())
                 Text(
-                    if (p.isFinished) "Finished" else "${(p.progress * 100).toInt()}% read",
+                    listOfNotNull(
+                        if (p.isFinished) "Finished" else "${(p.progress * 100).toInt()}% read",
+                        state.readingMs.takeIf { it >= 60_000 }?.let {
+                            com.absreader.stats.ReadingStatsCalculator.formatDuration(it) + " spent reading"
+                        },
+                    ).joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(top = 4.dp),
                 )

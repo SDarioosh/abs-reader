@@ -13,7 +13,7 @@ Rendering is done by the [Readium Kotlin Toolkit](https://github.com/readium/kot
 | 1. Skeleton: login, library browsing, downloads, CI | Done |
 | 2. Reader core: EPUB, PDF, CBZ, reader settings, local progress | Done |
 | 3. ABS progress sync: two-way, offline queue, epub.js CFI interop | Mostly done (live socket updates to come) |
-| 4. Full reader: highlights, notes, bookmarks, search, TTS, dictionary, stats | Planned |
+| 4. Full reader: highlights, notes, bookmarks, search, TTS, dictionary, stats | Done |
 | 5. Trackers: Hardcover, then Goodreads (opt-in, best effort) | Planned |
 | 6. Polish: widget, accessibility, release builds, F-Droid metadata | Planned |
 
@@ -25,6 +25,17 @@ Rendering is done by the [Readium Kotlin Toolkit](https://github.com/readium/kot
 - Download EPUB, PDF and CBZ files for offline reading.
 - Reader: paged or scrolling, light/sepia/dark/black themes, font, size, margins, line spacing,
   alignment, hyphenation, table of contents, page slider, tap-edge and volume-key page turns.
+- Highlights in five colors with notes, and bookmarks. Browse them from the contents sheet, share
+  them as Markdown, or back them up and restore them as JSON. They're stored on the device only
+  (Audiobookshelf has no API for ebook annotations) and survive signing out.
+- Full-text search inside EPUBs, with matches shown in context and marked on the page.
+- Dictionary lookup for selected text (English, via dictionaryapi.dev; only the selected word is
+  sent), plus Wikipedia and any installed dictionary or translation app.
+- Read aloud with the device's text-to-speech voices: follows along on the page, keeps playing in
+  the background with lock-screen controls, adjustable speed and pitch, and a sleep timer
+  (15/30/60 minutes or end of chapter).
+- Reading stats: time today, streaks, last seven days, time per book, books finished. Idle time is
+  not counted.
 - Progress sync with Audiobookshelf:
   - Every page turn is saved locally first, then pushed in the background (WorkManager), so
     reading offline is safe.
@@ -62,7 +73,11 @@ app/src/main/java/com/absreader/
   data/        Room database, settings (DataStore), accounts, books
   sync/abs/    Audiobookshelf API client and CFI conversion
   sync/        Progress merge rules and background sync workers
+  annotations/ Highlights, notes and bookmarks; Markdown/JSON export
+  tts/         Read-aloud controller and background media service
+  lookup/      Dictionary client
+  stats/       Reading-session tracking and stats
   download/    Offline downloads
-  feature/     Compose screens: login, library, book details, downloads, settings
+  feature/     Compose screens: login, library, book details, downloads, stats, settings
   reader/      Readium-based reader activity and its UI
 ```
