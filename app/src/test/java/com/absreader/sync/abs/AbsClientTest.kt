@@ -10,9 +10,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.OutgoingContent
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
-import io.ktor.utils.io.writeFully
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -160,23 +158,21 @@ class AbsClientTest {
     }
 
     @Test fun `failed download leaves no partial file`() = runTest {
-        val engine = MockEngine {
-            // The connection drops after part of the body.
-            val body = io.ktor.utils.io.ByteChannel(autoFlush = true)
-            kotlinx.coroutines.GlobalScope.launch {
-                body.writeFully(ByteArray(100_000))
-                body.cancel(java.io.IOException("connection reset"))
-            }
-            respond(body, HttpStatusCode.OK, headersOf(HttpHeaders.ContentLength, "500000"))
-        }
+        val bytes = ByteArray(500_000)
+        val engine = MockEngine { respond(bytes, HttpStatusCode.OK, headersOf(HttpHeaders.ContentLength, bytes.size.toString())) }
         val dir = Files.createTempDirectory("abs").toFile()
         val dest = File(dir, "book.epub")
+        // The connection drops after part of the body has been written. Raised from the progress
+        // callback so the failure point is deterministic (a channel cancelled from another
+        // coroutine was sometimes seen as a cancellation instead of an I/O error).
         val error = runCatching {
-            AbsClient("https://abs.test", client(engine), MemoryTokens("t", null)).downloadEbook("i", dest) { _, _ -> }
+            AbsClient("https://abs.test", client(engine), MemoryTokens("t", null)).downloadEbook("i", dest) { read, _ ->
+                if (read >= 100_000) throw java.io.IOException("connection reset")
+            }
         }.exceptionOrNull()
-        assertTrue("got $error", error is AbsException)
+        assertTrue("got $error", error is AbsException.Network)
+        assertTrue(File(dir, "book.epub.part").let { !it.exists() })
         assertTrue(!dest.exists())
-        assertTrue("partial file left behind", !File(dir, "book.epub.part").exists())
     }
 
     @Test fun `unwritable destination is a storage error, not a network error`() = runTest {
