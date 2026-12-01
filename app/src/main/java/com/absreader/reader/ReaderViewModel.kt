@@ -333,6 +333,7 @@ class ReaderViewModel @Inject constructor(
             }
             val book = books.get(account.id, itemId) ?: error("This book isn't on the device.")
             val path = book.filePath ?: error("Download the book before reading.")
+            if (!books.verifyDownload(account.id, itemId)) error("The downloaded file is missing. Download the book again.")
             val format = BookFormat.from(book.ebookFormat) ?: error("This format isn't supported yet.")
 
             // Get the freshest position from the server, but never block reading for long.

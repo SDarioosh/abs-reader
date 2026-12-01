@@ -38,12 +38,18 @@ class Downloads @Inject constructor(
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
             .addTag(TAG)
+            .addTag(accountTag(accountId))
             .build()
         workManager.enqueueUniqueWork(name(accountId, itemId), ExistingWorkPolicy.KEEP, request)
     }
 
     fun cancel(accountId: String, itemId: String) {
         workManager.cancelUniqueWork(name(accountId, itemId))
+    }
+
+    /** Cancels every queued or running download of an account (e.g. when signing out). */
+    fun cancelAll(accountId: String) {
+        workManager.cancelAllWorkByTag(accountTag(accountId))
     }
 
     suspend fun delete(accountId: String, itemId: String) {
@@ -64,6 +70,8 @@ class Downloads @Inject constructor(
         }
 
     private fun name(accountId: String, itemId: String) = "download|$accountId|$itemId"
+
+    private fun accountTag(accountId: String) = "download-account|$accountId"
 
     private companion object {
         const val TAG = "download"

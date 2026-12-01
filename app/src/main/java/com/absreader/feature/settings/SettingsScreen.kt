@@ -60,6 +60,8 @@ class SettingsViewModel @Inject constructor(
     private val trackerCredentials: com.absreader.trackers.TrackerCredentials,
     private val hardcoverAuth: com.absreader.trackers.hardcover.HardcoverAuth,
     private val trackerSync: com.absreader.trackers.TrackerSyncScheduler,
+    private val downloads: com.absreader.download.Downloads,
+    private val progress: com.absreader.sync.ProgressRepository,
 ) : ViewModel() {
     val liveStatus = liveSync.status
 
@@ -107,6 +109,10 @@ class SettingsViewModel @Inject constructor(
 
     /** Returns true if no accounts remain. */
     suspend fun logout(account: AccountEntity): Boolean {
+        // Downloads still running would write files for an account that no longer exists.
+        downloads.cancelAll(account.id)
+        // Signing out deletes local progress: push page turns that haven't synced yet first.
+        kotlinx.coroutines.withTimeoutOrNull(5_000) { runCatching { progress.pushDirty() } }
         accounts.logout(account)
         return accounts.awaitActiveAccount() == null
     }

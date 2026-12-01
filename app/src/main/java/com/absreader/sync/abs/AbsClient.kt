@@ -137,34 +137,52 @@ class AbsClient(
 
     fun coverUrl(itemId: String, width: Int = 400): String = "$baseUrl/api/items/$itemId/cover?width=$width"
 
-    /** Streams the item's primary ebook to [dest]. Writes to a temp file first so partial downloads never look complete. */
+    /**
+     * Streams the item's primary ebook to [dest]. Writes to a temp file first so partial downloads
+     * never look complete; the temp file is removed if the download fails or is cancelled.
+     * Throws [AbsException.Storage] when the file can't be written (e.g. the disk is full).
+     */
     suspend fun downloadEbook(itemId: String, dest: File, onProgress: (read: Long, total: Long) -> Unit) {
         val tmp = File(dest.parentFile, dest.name + ".part")
-        withAuthRetry { token ->
-            http.prepareGet("$baseUrl/api/items/$itemId/ebook") {
-                bearer(token)
-                timeout { requestTimeoutMillis = Long.MAX_VALUE }
-            }.execute { response ->
-                if (!response.status.isSuccess()) return@execute response
-                val total = response.contentLength() ?: -1L
-                val channel = response.bodyAsChannel()
-                tmp.parentFile?.mkdirs()
-                tmp.outputStream().use { out ->
-                    val buffer = ByteArray(64 * 1024)
-                    var read = 0L
-                    while (true) {
-                        val n = channel.readAvailable(buffer, 0, buffer.size)
-                        if (n == -1) break
-                        if (n == 0) continue
-                        out.write(buffer, 0, n)
-                        read += n
-                        onProgress(read, total)
+        try {
+            withAuthRetry { token ->
+                http.prepareGet("$baseUrl/api/items/$itemId/ebook") {
+                    bearer(token)
+                    timeout { requestTimeoutMillis = Long.MAX_VALUE }
+                }.execute { response ->
+                    if (!response.status.isSuccess()) return@execute response
+                    val total = response.contentLength() ?: -1L
+                    val channel = response.bodyAsChannel()
+                    tmp.parentFile?.mkdirs()
+                    val free = tmp.parentFile?.usableSpace ?: Long.MAX_VALUE
+                    if (total > 0 && free in 0 until total + SPACE_MARGIN) throw AbsException.Storage(null)
+                    storage { tmp.outputStream() }.use { out ->
+                        val buffer = ByteArray(64 * 1024)
+                        var read = 0L
+                        while (true) {
+                            val n = channel.readAvailable(buffer, 0, buffer.size)
+                            if (n == -1) break
+                            if (n == 0) continue
+                            storage { out.write(buffer, 0, n) }
+                            read += n
+                            onProgress(read, total)
+                        }
                     }
+                    response
                 }
-                response
             }
+            if (!tmp.renameTo(dest)) throw AbsException.Storage(IOException("Couldn't save the downloaded file."))
+        } catch (e: Throwable) {
+            tmp.delete()
+            throw e
         }
-        if (!tmp.renameTo(dest)) throw IOException("Couldn't save the downloaded file.")
+    }
+
+    /** Local file errors aren't network errors: don't let [network] turn them into retries. */
+    private inline fun <T> storage(block: () -> T): T = try {
+        block()
+    } catch (e: IOException) {
+        throw AbsException.Storage(e)
     }
 
     // --- plumbing -------------------------------------------------------------------------
@@ -223,6 +241,9 @@ class AbsClient(
     }
 
     companion object {
+        /** Free space to leave on top of the book's size. */
+        private const val SPACE_MARGIN = 20L * 1024 * 1024
+
         /** Adds a scheme if missing and strips trailing slashes. */
         fun normalizeServerUrl(input: String): String {
             val trimmed = input.trim().trimEnd('/')

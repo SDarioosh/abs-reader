@@ -157,6 +157,8 @@ class BookDetailViewModel @Inject constructor(
         viewModelScope.launch { connectedTrackers.value = trackers.connected().map { it.id } }
         viewModelScope.launch {
             val (account, client) = accounts.activeClient() ?: return@launch
+            // Show "Download" rather than a broken "Read" if the file was deleted outside the app.
+            books.verifyDownload(account.id, id)
             try {
                 val item = client.item(id)
                 books.cache(account.id, item)
