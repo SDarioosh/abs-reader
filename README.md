@@ -28,7 +28,8 @@ Rendering is done by the [Readium Kotlin Toolkit](https://github.com/readium/kot
 - Browse book libraries by title, author or series; search; sort; continue-reading shelf.
 - Download EPUB, PDF and CBZ files for offline reading.
 - Reader: paged or scrolling, light/sepia/dark/black themes, font, size, margins, line spacing,
-  alignment, hyphenation, table of contents, page slider, tap-edge and volume-key page turns.
+  alignment, hyphenation, table of contents, page slider, tap-edge and volume-key page turns,
+  and a page-curl animation that follows your finger (can be turned off for e-ink screens).
 - Highlights in five colors with notes, and bookmarks. Browse them from the contents sheet, share
   them as Markdown, or back them up and restore them as JSON. They're stored on the device only
   (Audiobookshelf has no API for ebook annotations) and survive signing out.

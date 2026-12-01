@@ -26,6 +26,8 @@ data class ReaderSettings(
     val keepScreenOn: Boolean = true,
     val volumeKeysTurnPages: Boolean = true,
     val tapEdgesTurnPages: Boolean = true,
+    /** Pages curl over like paper when turned. Off turns pages instantly, which suits e-ink screens. */
+    val pageTurnAnimation: Boolean = true,
     val immersive: Boolean = true,
     val ttsSpeed: Double = 1.0,
     val ttsPitch: Double = 1.0,

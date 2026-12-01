@@ -144,6 +144,14 @@ fun ReaderSettingsSheet(settings: ReaderSettings, update: ((ReaderSettings) -> R
         }
 
         HorizontalDivider(Modifier.padding(vertical = 8.dp))
+        ListItem(
+            headlineContent = { Text("Page turn animation") },
+            supportingContent = { Text("Pages curl like paper as you swipe. Turn off for e-ink screens.") },
+            trailingContent = {
+                Switch(checked = settings.pageTurnAnimation, onCheckedChange = { on -> update { it.copy(pageTurnAnimation = on) } })
+            },
+            modifier = Modifier.clickable { update { it.copy(pageTurnAnimation = !it.pageTurnAnimation) } },
+        )
         ToggleRow("Tap screen edges to turn pages", settings.tapEdgesTurnPages) { on -> update { it.copy(tapEdgesTurnPages = on) } }
         ToggleRow("Volume keys turn pages", settings.volumeKeysTurnPages) { on -> update { it.copy(volumeKeysTurnPages = on) } }
         ToggleRow("Keep screen on", settings.keepScreenOn) { on -> update { it.copy(keepScreenOn = on) } }

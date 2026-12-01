@@ -43,6 +43,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import com.absreader.data.db.AnnotationType
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import org.readium.r2.navigator.image.ImageNavigatorFragment
+import org.readium.r2.navigator.preferences.Axis
+import org.readium.r2.navigator.preferences.ReadingProgression
 import org.json.JSONObject
 import org.readium.r2.navigator.DecorableNavigator
 import org.readium.r2.navigator.Decoration
@@ -70,6 +76,7 @@ class ReaderActivity : AppCompatActivity() {
     private var chromeVisible by mutableStateOf(false)
     private var navigator by mutableStateOf<VisualNavigator?>(null)
     private var listenersAttachedTo: VisualNavigator? = null
+    private lateinit var pageCurl: PageCurlLayout
     private val selectionMenu = SelectionMenu { action -> lifecycleScope.launch { onSelectionAction(action) } }
 
     private val saveJson = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -104,7 +111,12 @@ class ReaderActivity : AppCompatActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
         val root = FrameLayout(this)
-        val container = FrameLayout(this).apply { id = R.id.reader_container }
+        val container = PageCurlLayout(this).apply {
+            id = R.id.reader_container
+            scope = lifecycleScope
+            host = curlHost
+        }
+        pageCurl = container
         val overlay = ComposeView(this).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
@@ -295,8 +307,8 @@ class ReaderActivity : AppCompatActivity() {
                 val overflowable = nav as? OverflowableNavigator
                 if (!chromeVisible && overflowable != null && viewModel.readerSettings.value.tapEdgesTurnPages) {
                     when {
-                        x < EDGE -> { onUserNavigated(); overflowable.goBackward(animated = true); return true }
-                        x > 1 - EDGE -> { onUserNavigated(); overflowable.goForward(animated = true); return true }
+                        x < EDGE -> { turnPage(forward = false); return true }
+                        x > 1 - EDGE -> { turnPage(forward = true); return true }
                     }
                 }
                 setChrome(!chromeVisible)
@@ -339,7 +351,59 @@ class ReaderActivity : AppCompatActivity() {
         (Json.parseToJsonElement(raw) as? JsonPrimitive)?.content?.takeIf { it.startsWith("/") }
     }.getOrNull()
 
+    /**
+     * Turns the page for a tap or key press: with a page curl where the navigator supports one, a slide
+     * otherwise, or instantly when page turn animation is off (as e-ink screens need).
+     */
+    private fun turnPage(forward: Boolean) {
+        val nav = navigator as? OverflowableNavigator ?: return
+        if (curlHost.curlEnabled()) {
+            pageCurl.turnAnimated(forward)
+            return
+        }
+        onUserNavigated()
+        val animated = viewModel.readerSettings.value.pageTurnAnimation
+        if (forward) nav.goForward(animated) else nav.goBackward(animated)
+    }
+
+    private val curlHost = object : PageCurlLayout.Host {
+        private var turnedFrom: Locator? = null
+
+        @OptIn(ExperimentalReadiumApi::class)
+        override fun curlEnabled(): Boolean {
+            if (!viewModel.readerSettings.value.pageTurnAnimation || chromeVisible) return false
+            // PDFs scroll; reflowable and image books turn pages sideways.
+            val nav = navigator as? OverflowableNavigator ?: return false
+            if (nav !is EpubNavigatorFragment && nav !is ImageNavigatorFragment) return false
+            val overflow = nav.overflow.value
+            return !overflow.scroll && overflow.axis == Axis.HORIZONTAL
+        }
+
+        @OptIn(ExperimentalReadiumApi::class)
+        override fun rightToLeft(): Boolean =
+            (navigator as? OverflowableNavigator)?.overflow?.value?.readingProgression == ReadingProgression.RTL
+
+        override fun turn(forward: Boolean): Boolean {
+            val nav = navigator as? OverflowableNavigator ?: return false
+            turnedFrom = nav.currentLocator.value
+            onUserNavigated()
+            return if (forward) nav.goForward(animated = false) else nav.goBackward(animated = false)
+        }
+
+        override suspend fun awaitTurn(): Boolean {
+            val nav = navigator ?: return false
+            val from = turnedFrom ?: return false
+            val moved = withTimeoutOrNull(TURN_TIMEOUT_MS) {
+                nav.currentLocator.first { it.href != from.href || it.locations != from.locations }
+            } != null
+            // The locator updates as the page scrolls; give the new page a few frames to paint.
+            if (moved) delay(PAINT_DELAY_MS)
+            return moved
+        }
+    }
+
     private fun applySettings(settings: ReaderSettings) {
+        pageCurl.paperColor = settings.theme.pageColor().toInt()
         (navigator as? EpubNavigatorFragment)?.submitPreferences(settings.toEpubPreferences())
         if (settings.keepScreenOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -373,8 +437,8 @@ class ReaderActivity : AppCompatActivity() {
         val nav = navigator as? OverflowableNavigator
         if (nav != null && viewModel.readerSettings.value.volumeKeysTurnPages && !chromeVisible) {
             when (keyCode) {
-                KeyEvent.KEYCODE_VOLUME_DOWN -> { onUserNavigated(); return nav.goForward(animated = true).let { true } }
-                KeyEvent.KEYCODE_VOLUME_UP -> { onUserNavigated(); return nav.goBackward(animated = true).let { true } }
+                KeyEvent.KEYCODE_VOLUME_DOWN -> { turnPage(forward = true); return true }
+                KeyEvent.KEYCODE_VOLUME_UP -> { turnPage(forward = false); return true }
             }
         }
         return super.onKeyDown(keyCode, event)
@@ -394,6 +458,9 @@ class ReaderActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_ITEM_ID = "itemId"
         private const val EDGE = 0.25f
+        /** How long a page turn may take to show before it counts as not having moved (book start or end). */
+        private const val TURN_TIMEOUT_MS = 700L
+        private const val PAINT_DELAY_MS = 48L
         /** Locator changes this soon after read-aloud turned the page are its own. */
         private const val TTS_MOVE_WINDOW_MS = 3_000L
         private const val GROUP_HIGHLIGHTS = "highlights"
