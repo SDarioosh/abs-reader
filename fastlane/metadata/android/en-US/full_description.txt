@@ -10,6 +10,7 @@ ABS Reader is an ebook reader for your own Audiobookshelf server. Browse your li
 • Font, size, margins, line spacing, alignment and hyphenation
 • Table of contents, page slider, pages left in chapter
 • Turn pages by tapping the edges or with the volume keys
+• Pages curl like paper as you swipe (can be turned off for e-ink screens)
 
 <b>Notes and lookup</b>
 • Highlights in five colors, notes and bookmarks
