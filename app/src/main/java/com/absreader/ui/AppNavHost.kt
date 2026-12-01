@@ -37,7 +37,7 @@ import kotlinx.serialization.Serializable
 @Serializable data object LoginRoute
 @Serializable data object HomeRoute
 @Serializable data class BookRoute(val itemId: String)
-@Serializable data class FilteredRoute(val kind: String, val id: String, val title: String)
+@Serializable data class FilteredRoute(val kind: String, val id: String, val title: String, val libraryId: String? = null)
 
 @Composable
 fun AppNavHost(startSignedIn: Boolean, nav: NavHostController = rememberNavController()) {
@@ -54,7 +54,7 @@ fun AppNavHost(startSignedIn: Boolean, nav: NavHostController = rememberNavContr
         composable<HomeRoute> {
             HomeScreen(
                 openBook = { nav.navigate(BookRoute(it)) },
-                openFiltered = { kind, id, title -> nav.navigate(FilteredRoute(kind, id, title)) },
+                openFiltered = { kind, id, title, libraryId -> nav.navigate(FilteredRoute(kind, id, title, libraryId)) },
                 readBook = { context.startActivity(ReaderActivity.intent(context, it)) },
                 addAccount = { nav.navigate(LoginRoute) },
                 onSignedOut = {
@@ -67,7 +67,7 @@ fun AppNavHost(startSignedIn: Boolean, nav: NavHostController = rememberNavContr
                 itemId = entry.toRoute<BookRoute>().itemId,
                 onBack = { nav.popBackStack() },
                 onRead = { context.startActivity(ReaderActivity.intent(context, it)) },
-                openFiltered = { kind, id, title -> nav.navigate(FilteredRoute(kind, id, title)) },
+                openFiltered = { kind, id, title, libraryId -> nav.navigate(FilteredRoute(kind, id, title, libraryId)) },
             )
         }
         composable<FilteredRoute> { entry ->
@@ -76,6 +76,7 @@ fun AppNavHost(startSignedIn: Boolean, nav: NavHostController = rememberNavContr
                 kind = route.kind,
                 id = route.id,
                 title = route.title,
+                libraryId = route.libraryId,
                 onBack = { nav.popBackStack() },
                 openBook = { nav.navigate(BookRoute(it)) },
             )
@@ -93,7 +94,7 @@ private enum class Tab(val label: String, val icon: ImageVector) {
 @Composable
 private fun HomeScreen(
     openBook: (String) -> Unit,
-    openFiltered: (kind: String, id: String, title: String) -> Unit,
+    openFiltered: (kind: String, id: String, title: String, libraryId: String?) -> Unit,
     readBook: (String) -> Unit,
     addAccount: () -> Unit,
     onSignedOut: () -> Unit,
