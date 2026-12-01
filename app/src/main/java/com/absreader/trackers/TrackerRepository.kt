@@ -13,16 +13,23 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
-class TrackerRepository @Inject constructor(
-    hardcover: HardcoverTracker,
-    goodreads: GoodreadsTracker,
+class TrackerRepository internal constructor(
+    val all: List<Tracker>,
     private val links: TrackerLinkDao,
     private val books: BookDao,
     private val progress: ProgressDao,
     private val credentials: TrackerCredentials,
     private val scheduler: TrackerSyncScheduler,
 ) {
-    val all: List<Tracker> = listOf(hardcover, goodreads)
+    @Inject constructor(
+        hardcover: HardcoverTracker,
+        goodreads: GoodreadsTracker,
+        links: TrackerLinkDao,
+        books: BookDao,
+        progress: ProgressDao,
+        credentials: TrackerCredentials,
+        scheduler: TrackerSyncScheduler,
+    ) : this(listOf(hardcover, goodreads), links, books, progress, credentials, scheduler)
 
     fun tracker(id: TrackerId): Tracker = all.first { it.id == id }
 
@@ -30,12 +37,19 @@ class TrackerRepository @Inject constructor(
 
     fun observeLinks(accountId: String, itemId: String): Flow<List<TrackerLinkEntity>> = links.observe(accountId, itemId)
 
-    /** Links the book on every connected tracker where we can match it confidently. */
-    suspend fun autoMatch(accountId: String, itemId: String) {
+    /**
+     * Links the book on every connected tracker where we can match it confidently. Runs on every
+     * book open and download, so a search that found nothing isn't repeated for [retryMissAfterMs];
+     * failed searches (offline, rate limited) aren't remembered and are retried next time.
+     */
+    suspend fun autoMatch(accountId: String, itemId: String, now: Long = System.currentTimeMillis()) {
         if (!credentials.autoMatch.first()) return
         val book = books.get(accountId, itemId) ?: return
         for (tracker in connected()) {
             if (links.get(accountId, itemId, tracker.id.name) != null) continue
+            val missKey = "$accountId|$itemId|${tracker.id.name}"
+            val lastMiss = credentials.noMatchAt(missKey)
+            if (lastMiss != null && now - lastMiss < retryMissAfterMs) continue
             val match = try {
                 // An ISBN match is authoritative; otherwise require title and author to agree.
                 book.isbn?.takeIf { it.isNotBlank() }?.let { tracker.findByIsbn(it) }
@@ -43,12 +57,19 @@ class TrackerRepository @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                null
-            } ?: continue
+                continue
+            }
+            if (match == null) {
+                credentials.setNoMatch(missKey, now, now)
+                continue
+            }
             link(accountId, itemId, tracker.id, match, automatic = true)
         }
         scheduler.schedule()
     }
+
+    /** How long a search that found no match is trusted before searching again. */
+    var retryMissAfterMs: Long = 7L * 24 * 3600_000
 
     suspend fun search(tracker: TrackerId, query: String): List<TrackerBook> = tracker(tracker).search(query)
 
@@ -64,7 +85,11 @@ class TrackerRepository @Inject constructor(
         scheduler.schedule(delaySeconds = 5)
     }
 
-    suspend fun unlink(accountId: String, itemId: String, tracker: TrackerId) = links.delete(accountId, itemId, tracker.name)
+    suspend fun unlink(accountId: String, itemId: String, tracker: TrackerId) {
+        links.delete(accountId, itemId, tracker.name)
+        // The user removed this match on purpose: don't auto-match the book again right away.
+        credentials.setNoMatch("$accountId|$itemId|${tracker.name}", System.currentTimeMillis())
+    }
 
     suspend fun setEnabled(link: TrackerLinkEntity, enabled: Boolean) {
         links.upsert(link.copy(enabled = enabled))

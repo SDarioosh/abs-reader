@@ -62,6 +62,11 @@ class HardcoverAuth @Inject constructor(
     /** Handles the redirect. Returns tokens after checking state and issuer. */
     suspend fun completeSignIn(redirect: Uri): OAuthTokens {
         val pending = credentials.pendingOAuth() ?: throw TrackerException.Failed("Sign-in expired. Try again.")
+        // Only a redirect carrying our state may consume the pending sign-in; any app can open
+        // absreader://oauth/hardcover, and a stray one shouldn't cancel the real one.
+        if (redirect.getQueryParameter("state") != pending.state) {
+            throw TrackerException.Failed("Sign-in response didn't match. Try again.")
+        }
         credentials.setPendingOAuth(null)
         redirect.getQueryParameter("error")?.let { error ->
             throw TrackerException.Failed(
@@ -69,7 +74,7 @@ class HardcoverAuth @Inject constructor(
             )
         }
         val code = redirect.getQueryParameter("code")
-        if (code.isNullOrEmpty() || redirect.getQueryParameter("state") != pending.state) {
+        if (code.isNullOrEmpty()) {
             throw TrackerException.Failed("Sign-in response didn't match. Try again.")
         }
         // RFC 9207: make sure the code came from Hardcover's authorization server.
@@ -100,6 +105,7 @@ class HardcoverAuth @Inject constructor(
                 },
             )
             if (renewed == null) {
+                // The refresh token was rejected (revoked or expired): the user must reconnect.
                 credentials.setHardcover(null)
                 throw TrackerException.NotConnected(TrackerId.Hardcover)
             }
@@ -132,7 +138,11 @@ class HardcoverAuth @Inject constructor(
         } catch (e: java.io.IOException) {
             throw TrackerException.Network(TrackerId.Hardcover, e)
         }
-        return if (response.status.isSuccess()) response.body<TokenResponse>() else null
+        // A server error isn't a rejected grant: retry later rather than signing the user out.
+        if (response.status.value >= 500 || response.status.value == 429) {
+            throw TrackerException.Network(TrackerId.Hardcover, java.io.IOException("HTTP ${response.status.value}"))
+        }
+        return if (response.status.isSuccess()) runCatching { response.body<TokenResponse>() }.getOrNull() else null
     }
 
     private fun TokenResponse.toTokens(now: Long = System.currentTimeMillis()) =
