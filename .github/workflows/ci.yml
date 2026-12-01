@@ -1,9 +1,11 @@
 name: CI
 
+# Builds only when main changes. Other branches and pull requests aren't built automatically;
+# use "Run workflow" on the Actions tab to build one by hand.
 on:
   push:
     branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 jobs:
   build:
