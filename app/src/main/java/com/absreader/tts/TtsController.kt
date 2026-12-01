@@ -45,6 +45,8 @@ data class TtsState(
     val pitch: Double = 1.0,
     val sleepTimer: SleepTimer = SleepTimer.Off,
     val error: String? = null,
+    /** Whether the reader should turn pages to follow the sentence being read. */
+    val follow: Boolean = true,
 )
 
 /**
@@ -64,16 +66,32 @@ class TtsController @Inject constructor(
     private val main = CoroutineScope(scope.coroutineContext + Dispatchers.Main.immediate)
 
     private var navigator: AndroidTtsNavigator? = null
-    var session: MediaSession? = null
-        private set
+    private val _session = MutableStateFlow<MediaSession?>(null)
+    /** The current media session, for [TtsService]; a new one is created for every start. */
+    val sessionFlow: StateFlow<MediaSession?> = _session.asStateFlow()
+    val session: MediaSession? get() = _session.value
     private var jobs = mutableListOf<Job>()
     private var timerJob: Job? = null
     private var chapterAtTimerStart: Url? = null
 
-    suspend fun start(itemId: String, publication: Publication, from: Locator?, speed: Double, pitch: Double) {
+    /** Called once when the current speech session ends, to release the publication it reads. */
+    private var onRelease: (() -> Unit)? = null
+
+    /**
+     * Starts reading [publication] aloud. [onRelease] is called exactly once when this speech
+     * session ends (stopped, finished, replaced or failed to start).
+     */
+    suspend fun start(
+        itemId: String,
+        publication: Publication,
+        from: Locator?,
+        speed: Double,
+        pitch: Double,
+        onRelease: () -> Unit = {},
+    ) {
         stop()
         val factory = TtsNavigatorFactory(app, publication)
-            ?: return fail("This book can't be read aloud.")
+            ?: return fail("This book can't be read aloud.").also { onRelease() }
         val nav = factory.createNavigator(
             listener = object : TtsNavigator.Listener {
                 override fun onStopRequested() {
@@ -82,11 +100,15 @@ class TtsController @Inject constructor(
             },
             initialLocator = from,
             initialPreferences = AndroidTtsPreferences(speed = speed, pitch = pitch),
-        ).getOrElse { return fail("Text-to-speech isn't available: ${it.message}") }
+        ).getOrElse {
+            onRelease()
+            return fail("Text-to-speech isn't available: ${it.message}")
+        }
 
         withContext(Dispatchers.Main) {
+            this@TtsController.onRelease = onRelease
             navigator = nav
-            session = MediaSession.Builder(app, nav.asMedia3Player()).setId("tts-$itemId").build()
+            _session.value = MediaSession.Builder(app, nav.asMedia3Player()).setId("tts-$itemId-${System.nanoTime()}").build()
             _state.value = TtsState(active = true, itemId = itemId, speed = speed, pitch = pitch)
             jobs += nav.location.onEach { loc ->
                 _state.update { it.copy(utteranceLocator = loc.utteranceLocator) }
@@ -114,14 +136,32 @@ class TtsController @Inject constructor(
 
     fun togglePlay() {
         val nav = navigator ?: return
-        if (_state.value.playing) nav.pause() else nav.play()
+        if (_state.value.playing) {
+            nav.pause()
+        } else {
+            resumeFollowing()
+            nav.play()
+        }
     }
 
     fun pause() = navigator?.pause()
 
-    fun next() = navigator?.skipToNextUtterance()
+    fun next() {
+        resumeFollowing()
+        navigator?.skipToNextUtterance()
+    }
 
-    fun previous() = navigator?.skipToPreviousUtterance()
+    fun previous() {
+        resumeFollowing()
+        navigator?.skipToPreviousUtterance()
+    }
+
+    /** The user turned pages or jumped elsewhere: stop pulling the page back to the spoken sentence. */
+    fun userNavigated() {
+        if (_state.value.active) _state.update { it.copy(follow = false) }
+    }
+
+    private fun resumeFollowing() = _state.update { it.copy(follow = true) }
 
     fun go(locator: Locator) {
         navigator?.go(locator)
@@ -158,13 +198,21 @@ class TtsController @Inject constructor(
     }
 
     fun stop() {
+        // Media3 sessions and the TTS navigator must be released on the main thread.
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            main.launch { stop() }
+            return
+        }
         jobs.forEach { it.cancel() }
         jobs.clear()
         timerJob?.cancel()
-        session?.release()
-        session = null
+        val old = _session.value
+        _session.value = null
+        old?.release()
         navigator?.close()
         navigator = null
+        onRelease?.invoke()
+        onRelease = null
         _state.value = TtsState()
         app.stopService(Intent(app, TtsService::class.java))
     }

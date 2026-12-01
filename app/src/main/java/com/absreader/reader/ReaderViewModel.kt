@@ -66,6 +66,9 @@ class ReaderViewModel @Inject constructor(
 ) : ViewModel() {
     private val itemId: String = checkNotNull(savedState[ReaderActivity.EXTRA_ITEM_ID])
 
+    /** The session this screen holds; released when the screen goes away for good. Declared before init, which opens it. */
+    private var acquired: ReaderSession? = null
+
     private val _state = MutableStateFlow<ReaderState>(ReaderState.Loading)
     val state: StateFlow<ReaderState> = _state.asStateFlow()
 
@@ -273,7 +276,9 @@ class ReaderViewModel @Inject constructor(
         val session = ready ?: return
         viewModelScope.launch {
             val current = readerSettings.value
-            tts.start(session.itemId, session.publication, from, current.ttsSpeed, current.ttsPitch)
+            // Read-aloud keeps the publication open until speech stops, even if the reader closes.
+            val held = sessions.acquire(session)
+            tts.start(session.itemId, held.publication, from, current.ttsSpeed, current.ttsPitch) { sessions.release(held) }
         }
     }
 
@@ -328,7 +333,8 @@ class ReaderViewModel @Inject constructor(
         try {
             val (account, client) = accounts.activeClient() ?: error("You're signed out.")
             sessions.get(account.id, itemId)?.let {
-                _state.value = ReaderState.Ready(it)
+                acquired = sessions.acquire(it)
+                _state.value = ReaderState.Ready(acquired!!)
                 return
             }
             val book = books.get(account.id, itemId) ?: error("This book isn't on the device.")
@@ -356,10 +362,11 @@ class ReaderViewModel @Inject constructor(
                 )
                 ReaderSession(account.id, itemId, book.title, format, publication, positions, initial, spine)
             }
-            sessions.set(session)
+            val shared = sessions.acquire(session)
+            acquired = shared
             books.markOpened(account.id, itemId)
             viewModelScope.launch { runCatching { trackers.autoMatch(account.id, itemId) } }
-            _state.value = ReaderState.Ready(session)
+            _state.value = ReaderState.Ready(shared)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -408,10 +415,10 @@ class ReaderViewModel @Inject constructor(
     /** Push right away when the reader goes to the background. */
     fun flush() = syncScheduler.schedulePush(delaySeconds = 0)
 
-    fun closeSession() {
-        val session = ready ?: return
-        // Keep the publication open while it's being read aloud in the background.
-        if (tts.state.value.itemId != session.itemId) sessions.close(session)
+    override fun onCleared() {
+        // Read-aloud holds its own reference, so speech continues after the reader closes.
+        acquired?.let(sessions::release)
+        acquired = null
     }
 
     companion object {
