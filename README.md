@@ -12,15 +12,19 @@ Rendering is done by the [Readium Kotlin Toolkit](https://github.com/readium/kot
 |---|---|
 | 1. Skeleton: login, library browsing, downloads, CI | Done |
 | 2. Reader core: EPUB, PDF, CBZ, reader settings, local progress | Done |
-| 3. ABS progress sync: two-way, offline queue, epub.js CFI interop | Mostly done (live socket updates to come) |
+| 3. ABS progress sync: two-way, offline queue, epub.js CFI interop, live updates | Done |
 | 4. Full reader: highlights, notes, bookmarks, search, TTS, dictionary, stats | Done |
-| 5. Trackers: Hardcover, then Goodreads (opt-in, best effort) | Planned |
-| 6. Polish: widget, accessibility, release builds, F-Droid metadata | Planned |
+| 5. Trackers: Hardcover, then Goodreads (opt-in, best effort) | Done |
+| 6. Polish: widget, accessibility, release builds, F-Droid metadata | Done |
 
 ## Features so far
 
 - Sign in to one or more Audiobookshelf servers (supports the ABS 2.26+ access/refresh tokens
   and older long-lived tokens). Tokens are encrypted with the Android Keystore.
+- Self-signed servers: the app shows the certificate's fingerprint and, if you approve, trusts
+  exactly that certificate for that server. Custom headers (for Cloudflare Access or other
+  authenticating proxies) can be set at sign-in or later in Settings; they're stored encrypted.
+  Servers under a sub-path (`https://host/audiobookshelf`) work.
 - Browse book libraries by title, author or series; search; sort; continue-reading shelf.
 - Download EPUB, PDF and CBZ files for offline reading.
 - Reader: paged or scrolling, light/sepia/dark/black themes, font, size, margins, line spacing,
@@ -36,13 +40,46 @@ Rendering is done by the [Readium Kotlin Toolkit](https://github.com/readium/kot
   (15/30/60 minutes or end of chapter).
 - Reading stats: time today, streaks, last seven days, time per book, books finished. Idle time is
   not counted.
+- "Continue reading" home-screen widget: your current book (or three on a wide widget) with cover
+  and progress; tap to open it in the reader.
+- Accessibility: one spoken description per book tile, labelled theme and color swatches, and
+  previous/next page buttons in the reader for TalkBack users.
 - Progress sync with Audiobookshelf:
   - Every page turn is saved locally first, then pushed in the background (WorkManager), so
     reading offline is safe.
   - On open, the app fetches the server's position; whichever change is newest wins.
+  - While the app is open it keeps a live socket to the server, so a position saved on another
+    device arrives within seconds. If you're reading that book, the reader offers to jump there.
   - EPUB positions are written as epub.js CFIs (chapter plus first visible element), which the
     ABS web reader understands. Positions coming from the web reader are mapped back using the
     chapter in the CFI and ABS's progress percentage.
+
+## Reading trackers
+
+- **Hardcover:** sign in with Hardcover (OAuth). The app sets the book to Currently Reading,
+  updates the page you're on (from your percentage and the edition's page count), and marks it Read
+  when you finish. Books are matched by ISBN, or by exact title and author; you can change or remove
+  a match on the book's page.
+- **Goodreads (experimental, off by default):** Goodreads has no public API, so the app signs in to
+  the Goodreads website in a WebView and updates shelves and progress the way the site does. This
+  may be against Goodreads' terms and can break when they change their pages.
+
+Updates are batched: at most one per minute, and only when the status changes or progress moves
+by 1% or more.
+
+### Hardcover setup (once, for whoever builds the app)
+
+Hardcover requires each app to have its own OAuth client:
+
+1. Go to Hardcover's developer apps page and create an app with **Application type: Mobile,
+   desktop, or CLI**.
+2. Add the redirect URI `absreader://oauth/hardcover`, and allow the scopes `read:me:content`,
+   `read:catalog`, `read:library` and `write:library`. Turn off **Device Authorization Grant**
+   (the app doesn't use it).
+3. Put the client id in `~/.gradle/gradle.properties` as `hardcoverClientId=...` (or set the
+   `HARDCOVER_CLIENT_ID` environment variable / CI secret). It's a public identifier, not a secret.
+
+Without it, the app builds normally and Settings shows Hardcover as not set up.
 
 ## Building
 
@@ -53,6 +90,39 @@ Requirements: JDK 17+ and the Android SDK with platform `android-37.2`.
 ```
 
 The APK is written to `app/build/outputs/apk/debug/`.
+
+## Releasing
+
+Release builds are signed from Gradle properties or environment variables, never from the repo:
+`absReaderKeystore` / `ABS_READER_KEYSTORE`, `absReaderKeystorePassword` /
+`ABS_READER_KEYSTORE_PASSWORD`, `absReaderKeyAlias` / `ABS_READER_KEY_ALIAS`,
+`absReaderKeyPassword` / `ABS_READER_KEY_PASSWORD`. Without them the release APK is unsigned.
+
+To publish from GitHub, add these repository secrets: `ABS_READER_KEYSTORE_BASE64` (the keystore,
+base64-encoded), `ABS_READER_KEYSTORE_PASSWORD`, `ABS_READER_KEY_ALIAS`, `ABS_READER_KEY_PASSWORD`,
+and optionally `HARDCOVER_CLIENT_ID`. Then push a tag:
+
+```bash
+git tag v0.5.0
+```
+
+```bash
+git push origin v0.5.0
+```
+
+The Release workflow runs the tests, builds the signed APK and attaches it to a GitHub release,
+using `fastlane/metadata/android/en-US/changelogs/<versionCode>.txt` as the notes.
+
+Store and F-Droid listing text, the icon and screenshots are in `fastlane/metadata/android/en-US/`.
+F-Droid also requires an open-source license, which this repository doesn't have yet.
+
+## Screenshots
+
+`fastlane/.../phoneScreenshots` are rendered on the JVM with Robolectric, no device needed:
+
+```bash
+SCREENSHOTS_DIR=/tmp/shots ./gradlew :app:testDebugUnitTest --tests '*Screenshots*'
+```
 
 ## Tests
 
@@ -77,6 +147,9 @@ app/src/main/java/com/absreader/
   tts/         Read-aloud controller and background media service
   lookup/      Dictionary client
   stats/       Reading-session tracking and stats
+  trackers/    Hardcover (OAuth + GraphQL) and Goodreads (website session) sync
+  net/         Per-server TLS pinning and custom headers
+  widget/      Continue-reading home-screen widget
   download/    Offline downloads
   feature/     Compose screens: login, library, book details, downloads, stats, settings
   reader/      Readium-based reader activity and its UI

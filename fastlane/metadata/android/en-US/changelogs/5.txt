@@ -1,0 +1,5 @@
+• Live progress updates from other devices
+• Self-signed certificates and custom headers for proxied servers
+• Hardcover sync, and experimental Goodreads sync
+• Continue-reading home-screen widget
+• Highlights, notes, bookmarks, search, read aloud, dictionary and reading stats

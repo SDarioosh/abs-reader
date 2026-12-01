@@ -61,6 +61,8 @@ class ReaderViewModel @Inject constructor(
     private val sessionDao: com.absreader.data.db.ReadingSessionDao,
     val tts: com.absreader.tts.TtsController,
     private val dictionary: com.absreader.lookup.DictionaryClient,
+    private val liveSync: com.absreader.sync.LiveSyncManager,
+    private val trackers: com.absreader.trackers.TrackerRepository,
 ) : ViewModel() {
     private val itemId: String = checkNotNull(savedState[ReaderActivity.EXTRA_ITEM_ID])
 
@@ -72,6 +74,24 @@ class ReaderViewModel @Inject constructor(
 
     init {
         viewModelScope.launch { open() }
+        viewModelScope.launch {
+            liveSync.changes.collect { change ->
+                val session = ready ?: return@collect
+                if (change.accountId != session.accountId || change.itemId != session.itemId) return@collect
+                val target = LocatorResolver.initialLocator(
+                    session.publication, session.format, session.positions, progress.get(session.accountId, session.itemId),
+                ) ?: return@collect
+                _remoteJump.value = RemoteJump(target, change.progress)
+            }
+        }
+    }
+
+    /** A newer position from another device, offered to the reader. */
+    private val _remoteJump = MutableStateFlow<RemoteJump?>(null)
+    val remoteJump: StateFlow<RemoteJump?> = _remoteJump.asStateFlow()
+
+    fun dismissRemoteJump() {
+        _remoteJump.value = null
     }
 
     // --- annotations ---------------------------------------------------------------------
@@ -278,6 +298,8 @@ class ReaderViewModel @Inject constructor(
 
     fun onReaderHidden() {
         tracker?.stop(System.currentTimeMillis())?.let(::saveReadingSession)
+        // Keep the home-screen widget's progress current.
+        viewModelScope.launch { com.absreader.widget.ContinueReadingWidget.refresh(app) }
     }
 
     fun onPageTurn(locator: Locator) {
@@ -321,6 +343,7 @@ class ReaderViewModel @Inject constructor(
             }
             sessions.set(session)
             books.markOpened(account.id, itemId)
+            viewModelScope.launch { runCatching { trackers.autoMatch(account.id, itemId) } }
             _state.value = ReaderState.Ready(session)
         } catch (e: CancellationException) {
             throw e
@@ -378,6 +401,8 @@ class ReaderViewModel @Inject constructor(
     }
 }
 
+data class RemoteJump(val locator: Locator, val progress: Double)
+
 data class SearchState(
     val query: String = "",
     val running: Boolean = false,
@@ -390,6 +415,7 @@ data class SearchState(
 data class LookupState(val text: String, val result: com.absreader.lookup.LookupResult?)
 
 object Annotations {
+    val highlightColorNames = listOf("Yellow", "Green", "Blue", "Pink", "Purple")
     val highlightColors = listOf(0xFFFFE066.toInt(), 0xFF9BE08A.toInt(), 0xFF8EC5FF.toInt(), 0xFFFF9EC4.toInt(), 0xFFC7A3FF.toInt())
 
     /** Same page: same resource and position, or very close progression when positions are missing. */

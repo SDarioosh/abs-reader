@@ -1,10 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Open book glyph inside the adaptive icon safe zone. -->
+<!-- Open book with a bookmark ribbon, inside the adaptive-icon safe zone. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
     <path android:fillColor="#FFFFFF"
-        android:pathData="M30,38 C38,34 46,34 53,38 L53,72 C46,68 38,68 30,72 Z" />
-    <path android:fillColor="#E6ECF5"
-        android:pathData="M55,38 C62,34 70,34 78,38 L78,72 C70,68 62,68 55,72 Z" />
+        android:pathData="M54,40 C46,34 36,33 27,35.5 L27,74 C36,71.5 46,72.5 54,78 Z" />
+    <path android:fillColor="#DCE5F3"
+        android:pathData="M54,40 C62,34 72,33 81,35.5 L81,74 C72,71.5 62,72.5 54,78 Z" />
+    <path android:strokeColor="#A9BBD6" android:strokeWidth="1.8" android:strokeLineCap="round"
+        android:pathData="M32,45 C38,43.8 44,44.4 49,46.6 M32,52 C38,50.8 44,51.4 49,53.6 M32,59 C38,57.8 44,58.4 49,60.6 M32,66 C38,64.8 44,65.4 49,67.6" />
+    <path android:fillColor="#F2B544"
+        android:pathData="M66,35.2 L66,54 L70.5,50 L75,54 L75,34.2 C72,34.3 69,34.6 66,35.2 Z" />
 </vector>

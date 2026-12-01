@@ -21,7 +21,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.OfflinePin
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -39,6 +39,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -90,10 +94,22 @@ fun BookCover(url: String?, title: String, modifier: Modifier = Modifier) {
 
 @Composable
 fun BookTile(book: UiBook, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val description = buildString {
+        append(book.title)
+        book.author?.let { append(", by $it") }
+        when {
+            book.finished -> append(", finished")
+            (book.progress ?: 0.0) > 0 -> append(", ${((book.progress ?: 0.0) * 100).toInt()} percent read")
+        }
+        if (book.downloaded) append(", downloaded")
+        if (!book.supported) append(", ${book.format?.uppercase() ?: "audiobook"}, can't be read here")
+    }
     Column(
         modifier
             .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
+            .clickable(onClick = onClick, onClickLabel = "Open details")
+            // One announcement per tile instead of cover, badge, title and author separately.
+            .clearAndSetSemantics { contentDescription = description; role = Role.Button }
             .padding(4.dp),
     ) {
         Box {
@@ -105,7 +121,7 @@ fun BookTile(book: UiBook, onClick: () -> Unit, modifier: Modifier = Modifier) {
             ) {
                 when {
                     book.finished -> Badge(Icons.Filled.CheckCircle, "Finished")
-                    book.downloaded -> Badge(Icons.Filled.OfflinePin, "Downloaded")
+                    book.downloaded -> Badge(Icons.Filled.Download, "Downloaded")
                 }
             }
             if (!book.supported) {

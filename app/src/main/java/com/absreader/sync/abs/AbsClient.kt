@@ -194,6 +194,12 @@ class AbsClient(
         return response.ensureSuccess()
     }
 
+    /** Current access token, for the live socket. */
+    suspend fun accessToken(): String? = tokens.accessToken()
+
+    /** Forces a token refresh (e.g. the socket rejected the token). Returns true on success. */
+    suspend fun refreshAccessToken(): Boolean = tokens.accessToken()?.let { refresh(it) } ?: false
+
     /** Returns true if a new access token is available. */
     private suspend fun refresh(failedToken: String): Boolean = refreshMutex.withLock {
         val current = tokens.accessToken()

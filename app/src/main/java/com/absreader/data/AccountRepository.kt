@@ -5,7 +5,14 @@ import com.absreader.data.db.AccountEntity
 import com.absreader.data.db.BookDao
 import com.absreader.data.prefs.SettingsRepository
 import com.absreader.data.secure.TokenCipher
+import com.absreader.di.AppModule
 import com.absreader.di.ApplicationScope
+import com.absreader.net.CertificateProbe
+import com.absreader.net.ServerConnection
+import com.absreader.net.forServer
+import com.absreader.sync.abs.AbsException
+import kotlinx.serialization.json.Json
+import okhttp3.OkHttpClient
 import com.absreader.sync.abs.AbsClient
 import com.absreader.sync.abs.AbsLoginResponse
 import com.absreader.sync.abs.AbsTokenStore
@@ -37,9 +44,13 @@ class AccountRepository @Inject constructor(
     private val settings: SettingsRepository,
     private val cipher: TokenCipher,
     private val http: HttpClient,
+    private val baseOkHttp: OkHttpClient,
+    private val json: Json,
+    private val probe: CertificateProbe,
     @ApplicationScope scope: CoroutineScope,
 ) {
     private val clients = ConcurrentHashMap<String, AbsClient>()
+    private val okHttps = ConcurrentHashMap<String, OkHttpClient>()
 
     val accounts: Flow<List<AccountEntity>> = accountDao.observeAll()
 
@@ -63,9 +74,27 @@ class AccountRepository @Inject constructor(
         return accountDao.get(id)
     }
 
-    suspend fun login(serverInput: String, username: String, password: String): AccountEntity {
+    /**
+     * Signs in. Throws [AbsException.UntrustedCertificate] when the server uses a certificate Android
+     * doesn't trust; call again with its fingerprint as [trustedCertSha256] once the user approves.
+     */
+    suspend fun login(
+        serverInput: String,
+        username: String,
+        password: String,
+        trustedCertSha256: String? = null,
+        headers: Map<String, String> = emptyMap(),
+    ): AccountEntity {
         val baseUrl = AbsClient.normalizeServerUrl(serverInput)
-        val status = AbsClient.status(http, baseUrl)
+        val connection = ServerConnection(baseUrl, trustedCertSha256, headers)
+        val http = AppModule.buildHttpClient(baseOkHttp.forServer(connection), json)
+        val status = try {
+            AbsClient.status(http, baseUrl)
+        } catch (e: AbsException.Network) {
+            if (e.cause !is javax.net.ssl.SSLException && e.cause?.cause !is java.security.cert.CertificateException) throw e
+            val info = probe.fetch(baseUrl) ?: throw e
+            throw AbsException.UntrustedCertificate(info, changed = trustedCertSha256 != null && trustedCertSha256 != info.sha256)
+        }
         val response: AbsLoginResponse = AbsClient.login(http, baseUrl, username.trim(), password)
         val user = response.user
         val access = user.accessToken ?: user.token
@@ -80,9 +109,11 @@ class AccountRepository @Inject constructor(
             defaultLibraryId = response.userDefaultLibraryId,
             serverVersion = response.serverSettings?.version ?: status.serverVersion,
             createdAt = System.currentTimeMillis(),
+            trustedCertSha256 = trustedCertSha256,
+            headersEnc = headers.takeIf { it.isNotEmpty() }?.let { cipher.encrypt(json.encodeToString(it)) },
         )
         accountDao.upsert(account)
-        clients.remove(account.id)
+        invalidate(account.id)
         settings.setActiveAccount(account.id)
         return account
     }
@@ -93,13 +124,38 @@ class AccountRepository @Inject constructor(
     suspend fun logout(account: AccountEntity) {
         bookDao.downloadedPaths(account.id).forEach { File(it).delete() }
         accountDao.deleteAccountAndData(account.id)
-        clients.remove(account.id)
+        invalidate(account.id)
         val next = accountDao.observeAll().first().firstOrNull()
         settings.setActiveAccount(next?.id)
     }
 
+    fun connection(account: AccountEntity) = ServerConnection(
+        account.serverUrl,
+        account.trustedCertSha256,
+        account.headersEnc?.let { runCatching { json.decodeFromString<Map<String, String>>(cipher.decrypt(it)) }.getOrNull() }
+            .orEmpty(),
+    )
+
+    /** OkHttp client for this account's server (pinned certificate, extra headers). */
+    fun okHttp(account: AccountEntity): OkHttpClient = okHttps.getOrPut(account.id) { baseOkHttp.forServer(connection(account)) }
+
+    /** OkHttp client for the active account, used for cover images. */
+    fun activeOkHttp(): OkHttpClient = activeAccount.value?.let(::okHttp) ?: baseOkHttp
+
     fun client(account: AccountEntity): AbsClient = clients.getOrPut(account.id) {
-        AbsClient(account.serverUrl, http, DbTokenStore(account.id))
+        val okHttp = okHttp(account)
+        val accountHttp = if (okHttp === baseOkHttp) http else AppModule.buildHttpClient(okHttp, json)
+        AbsClient(account.serverUrl, accountHttp, DbTokenStore(account.id))
+    }
+
+    suspend fun updateHeaders(account: AccountEntity, headers: Map<String, String>) {
+        accountDao.updateHeaders(account.id, headers.takeIf { it.isNotEmpty() }?.let { cipher.encrypt(json.encodeToString(it)) })
+        invalidate(account.id)
+    }
+
+    private fun invalidate(accountId: String) {
+        clients.remove(accountId)
+        okHttps.remove(accountId)
     }
 
     suspend fun activeClient(): Pair<AccountEntity, AbsClient>? =

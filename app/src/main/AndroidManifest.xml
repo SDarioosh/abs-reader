@@ -38,6 +38,37 @@
             android:configChanges="keyboard|keyboardHidden|navigation"
             android:exported="false" />
 
+        <activity
+            android:name=".trackers.hardcover.OAuthRedirectActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="absreader" android:host="oauth" android:path="/hardcover" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".trackers.goodreads.GoodreadsLoginActivity"
+            android:exported="false"
+            android:label="Sign in to Goodreads" />
+
+        <receiver
+            android:name=".widget.ContinueReadingWidgetReceiver"
+            android:exported="true"
+            android:label="Continue reading">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/continue_reading_widget" />
+        </receiver>
+
         <service
             android:name=".tts.TtsService"
             android:exported="true"

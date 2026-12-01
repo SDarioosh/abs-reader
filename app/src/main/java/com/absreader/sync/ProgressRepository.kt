@@ -25,6 +25,7 @@ class ProgressRepository @Inject constructor(
     private val accountDao: AccountDao,
     private val accounts: AccountRepository,
     private val scheduler: ProgressSyncScheduler,
+    private val trackerSync: com.absreader.trackers.TrackerSyncScheduler,
 ) {
     private val mutex = Mutex()
 
@@ -61,6 +62,7 @@ class ProgressRepository @Inject constructor(
             )
         }
         scheduler.schedulePush()
+        trackerSync.schedule()
     }
 
     suspend fun setFinished(accountId: String, itemId: String, finished: Boolean) {
@@ -101,6 +103,7 @@ class ProgressRepository @Inject constructor(
                         dirty = false,
                     )
                 )
+                trackerSync.schedule()
                 true
             }
         }

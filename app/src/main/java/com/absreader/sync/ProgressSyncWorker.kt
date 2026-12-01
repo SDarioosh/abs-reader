@@ -21,6 +21,7 @@ class ProgressSyncWorker @AssistedInject constructor(
         progress.pushDirty()
         if (inputData.getBoolean(KEY_PULL, false)) {
             accounts.activeClient()?.let { (account, client) -> progress.pullAll(account.id, client) }
+            com.absreader.widget.ContinueReadingWidget.refresh(applicationContext)
         }
         Result.success()
     } catch (_: AbsException.Network) {

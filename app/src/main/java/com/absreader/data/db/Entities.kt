@@ -15,6 +15,10 @@ data class AccountEntity(
     val defaultLibraryId: String?,
     val serverVersion: String?,
     val createdAt: Long,
+    /** SHA-256 of a self-signed certificate the user approved. */
+    val trustedCertSha256: String? = null,
+    /** Encrypted JSON object of extra request headers. */
+    val headersEnc: String? = null,
 )
 
 @Entity(
@@ -98,4 +102,27 @@ data class ReadingSessionEntity(
     val pagesTurned: Int,
     val startProgress: Double,
     val endProgress: Double,
+)
+
+/** A local book matched to a book on a reading tracker. */
+@Entity(tableName = "tracker_links", primaryKeys = ["accountId", "itemId", "tracker"])
+data class TrackerLinkEntity(
+    val accountId: String,
+    val itemId: String,
+    /** [com.absreader.trackers.TrackerId] name. */
+    val tracker: String,
+    val remoteBookId: String,
+    val editionId: String? = null,
+    val title: String,
+    val author: String? = null,
+    val pages: Int? = null,
+    val coverUrl: String? = null,
+    val userBookId: String? = null,
+    val readId: String? = null,
+    val enabled: Boolean = true,
+    val matchedAutomatically: Boolean = false,
+    val lastPushedProgress: Double? = null,
+    val lastPushedStatus: String? = null,
+    val lastSyncedAt: Long? = null,
+    val lastError: String? = null,
 )

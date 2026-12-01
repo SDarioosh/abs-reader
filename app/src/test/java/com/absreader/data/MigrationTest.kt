@@ -5,6 +5,7 @@ import androidx.room.testing.MigrationTestHelper
 import androidx.test.platform.app.InstrumentationRegistry
 import com.absreader.data.db.AppDatabase
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -38,7 +39,36 @@ class MigrationTest {
         }
     }
 
+    @Test fun `v2 to v3 keeps accounts and adds connection columns`() {
+        helper.createDatabase(DB3, 2).use { db ->
+            db.execSQL(
+                """INSERT INTO accounts (id, serverUrl, userId, username, accessTokenEnc, refreshTokenEnc,
+                   defaultLibraryId, serverVersion, createdAt) VALUES ('a', 'https://s', 'u', 'sam', 'x', NULL, NULL, '2.38.0', 1)"""
+            )
+        }
+        helper.runMigrationsAndValidate(DB3, 3, true).use { db ->
+            db.query("SELECT username, trustedCertSha256, headersEnc FROM accounts").use { c ->
+                c.moveToFirst()
+                assertEquals("sam", c.getString(0))
+                assertTrue(c.isNull(1) && c.isNull(2))
+            }
+        }
+    }
+
+    @Test fun `v3 to v4 adds tracker links`() {
+        helper.createDatabase(DB4, 3).close()
+        helper.runMigrationsAndValidate(DB4, 4, true).use { db ->
+            db.execSQL(
+                """INSERT INTO tracker_links (accountId, itemId, tracker, remoteBookId, title, enabled, matchedAutomatically)
+                   VALUES ('a', 'i', 'Hardcover', '427578', 'Dune', 1, 0)"""
+            )
+            db.query("SELECT title FROM tracker_links").use { c -> c.moveToFirst(); assertEquals("Dune", c.getString(0)) }
+        }
+    }
+
     private companion object {
+        const val DB4 = "migration-test-4"
+        const val DB3 = "migration-test-3"
         const val DB = "migration-test"
     }
 }
