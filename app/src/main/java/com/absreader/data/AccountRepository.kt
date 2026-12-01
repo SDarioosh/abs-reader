@@ -10,6 +10,7 @@ import com.absreader.di.ApplicationScope
 import com.absreader.net.CertificateProbe
 import com.absreader.net.ServerConnection
 import com.absreader.net.forServer
+import com.absreader.net.isTlsFailure
 import com.absreader.sync.abs.AbsException
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
@@ -91,7 +92,7 @@ class AccountRepository @Inject constructor(
         val status = try {
             AbsClient.status(http, baseUrl)
         } catch (e: AbsException.Network) {
-            if (e.cause !is javax.net.ssl.SSLException && e.cause?.cause !is java.security.cert.CertificateException) throw e
+            if (!e.isTlsFailure()) throw e
             val info = probe.fetch(baseUrl) ?: throw e
             throw AbsException.UntrustedCertificate(info, changed = trustedCertSha256 != null && trustedCertSha256 != info.sha256)
         }

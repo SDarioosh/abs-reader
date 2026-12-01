@@ -103,3 +103,18 @@ fun OkHttpClient.forServer(connection: ServerConnection): OkHttpClient {
     }
     return builder.build()
 }
+
+/**
+ * True if [this] or anything it wraps is a TLS trust failure. OkHttp tries every address of a
+ * host, so when a dual-stack name fails TLS on one address and can't connect on another, the TLS
+ * error is only attached as a suppressed exception of the last failure.
+ */
+fun Throwable.isTlsFailure(): Boolean {
+    val seen = HashSet<Throwable>()
+    fun visit(t: Throwable?): Boolean {
+        if (t == null || !seen.add(t)) return false
+        if (t is javax.net.ssl.SSLException || t is CertificateException) return true
+        return visit(t.cause) || t.suppressed.any { visit(it) }
+    }
+    return visit(this)
+}
