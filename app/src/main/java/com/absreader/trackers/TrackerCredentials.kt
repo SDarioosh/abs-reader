@@ -65,7 +65,7 @@ class TrackerCredentials @Inject constructor(
     }
 
     private suspend inline fun <reified T> read(key: androidx.datastore.preferences.core.Preferences.Key<String>): T? =
-        store.data.first()[key]?.let { runCatching { json.decodeFromString<T>(cipher.decrypt(it)) }.getOrNull() }
+        store.data.first()[key]?.let { cipher.decryptOrNull(it)?.let { plain -> runCatching { json.decodeFromString<T>(plain) }.getOrNull() } }
 
     private suspend inline fun <reified T> write(key: androidx.datastore.preferences.core.Preferences.Key<String>, value: T?) {
         store.edit { prefs ->

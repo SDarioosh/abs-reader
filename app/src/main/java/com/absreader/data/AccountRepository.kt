@@ -65,7 +65,8 @@ class AccountRepository @Inject constructor(
 
     init {
         activeAccount.onEach { account ->
-            currentAuth = account?.let { ServerAuth(it.serverUrl, cipher.decrypt(it.accessTokenEnc)) }
+            // A token that can't be decrypted (Keystore key lost) means "signed out", not a crash.
+            currentAuth = account?.let { a -> cipher.decryptOrNull(a.accessTokenEnc)?.let { ServerAuth(a.serverUrl, it) } }
         }.launchIn(scope)
     }
 
@@ -133,7 +134,7 @@ class AccountRepository @Inject constructor(
     fun connection(account: AccountEntity) = ServerConnection(
         account.serverUrl,
         account.trustedCertSha256,
-        account.headersEnc?.let { runCatching { json.decodeFromString<Map<String, String>>(cipher.decrypt(it)) }.getOrNull() }
+        account.headersEnc?.let { cipher.decryptOrNull(it)?.let { plain -> runCatching { json.decodeFromString<Map<String, String>>(plain) }.getOrNull() } }
             .orEmpty(),
     )
 
@@ -163,8 +164,9 @@ class AccountRepository @Inject constructor(
         awaitActiveAccount()?.let { it to client(it) }
 
     private inner class DbTokenStore(private val accountId: String) : AbsTokenStore {
-        override suspend fun accessToken(): String? = accountDao.get(accountId)?.accessTokenEnc?.let(cipher::decrypt)
-        override suspend fun refreshToken(): String? = accountDao.get(accountId)?.refreshTokenEnc?.let(cipher::decrypt)
+        // Undecryptable tokens read as missing, so requests fail with "sign in again".
+        override suspend fun accessToken(): String? = accountDao.get(accountId)?.accessTokenEnc?.let(cipher::decryptOrNull)
+        override suspend fun refreshToken(): String? = accountDao.get(accountId)?.refreshTokenEnc?.let(cipher::decryptOrNull)
         override suspend fun updateTokens(accessToken: String, refreshToken: String?) {
             accountDao.updateTokens(accountId, cipher.encrypt(accessToken), refreshToken?.let(cipher::encrypt))
         }
