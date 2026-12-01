@@ -105,7 +105,7 @@ class AbsServerIntegrationTest {
             listener = object : AbsSocket.Listener {
                 override fun onAuthenticated() = authenticated.countDown()
                 override fun onAuthFailed() = Unit
-                override fun onProgress(progress: AbsMediaProgress) { received.add(progress) }
+                override fun onProgress(progress: List<AbsMediaProgress>) { received.addAll(progress) }
                 override fun onDisconnected() = Unit
                 override fun onError(message: String) { println("socket error: $message") }
             },
@@ -131,7 +131,7 @@ class AbsServerIntegrationTest {
             listener = object : AbsSocket.Listener {
                 override fun onAuthenticated() = Unit
                 override fun onAuthFailed() = failed.countDown()
-                override fun onProgress(progress: AbsMediaProgress) = Unit
+                override fun onProgress(progress: List<AbsMediaProgress>) = Unit
                 override fun onDisconnected() = Unit
             },
         )

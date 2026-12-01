@@ -22,7 +22,8 @@ class AbsSocket(
     interface Listener {
         fun onAuthenticated()
         fun onAuthFailed()
-        fun onProgress(progress: AbsMediaProgress)
+        /** One or more progress records; `user_updated` delivers the user's whole list at once. */
+        fun onProgress(progress: List<AbsMediaProgress>)
         fun onDisconnected()
         fun onError(message: String) = Unit
     }
@@ -53,8 +54,8 @@ class AbsSocket(
             val e = args.firstOrNull()
             listener.onError((e as? Throwable)?.let { t -> generateSequence(t) { it.cause }.joinToString(" <- ") { it.toString() } } ?: e.toString())
         }
-        socket.on("user_item_progress_updated") { args -> parseProgress(args.firstOrNull())?.let(listener::onProgress) }
-        socket.on("user_updated") { args -> parseUserProgress(json, args.firstOrNull()).forEach(listener::onProgress) }
+        socket.on("user_item_progress_updated") { args -> parseProgress(args.firstOrNull())?.let { listener.onProgress(listOf(it)) } }
+        socket.on("user_updated") { args -> parseUserProgress(json, args.firstOrNull()).takeIf { it.isNotEmpty() }?.let(listener::onProgress) }
     }
 
     fun connect() {

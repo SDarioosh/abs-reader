@@ -85,6 +85,18 @@ class AbsClientTest {
         assertEquals("refresh-2", tokens.refresh)
     }
 
+    @Test fun `reports the server's Date header for clock skew`() = runTest {
+        val engine = MockEngine {
+            respond("""{"libraries":[]}""", HttpStatusCode.OK,
+                headersOf(HttpHeaders.ContentType to listOf("application/json"), HttpHeaders.Date to listOf("Sun, 06 Nov 1994 08:49:37 GMT")))
+        }
+        var seen: String? = null
+        var at = 0L
+        AbsClient("https://abs.test", client(engine), MemoryTokens("t", null)) { date, localMs -> seen = date; at = localMs }.libraries()
+        assertEquals("Sun, 06 Nov 1994 08:49:37 GMT", seen)
+        assertTrue(at > 0)
+    }
+
     @Test(expected = AbsException.Unauthorized::class)
     fun `legacy token without refresh surfaces unauthorized`() = runTest {
         val engine = MockEngine { respond("no", HttpStatusCode.Unauthorized) }

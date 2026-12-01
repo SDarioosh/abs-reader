@@ -48,6 +48,7 @@ class AccountRepository @Inject constructor(
     private val baseOkHttp: OkHttpClient,
     private val json: Json,
     private val probe: CertificateProbe,
+    private val serverClock: com.absreader.sync.ServerClock,
     @ApplicationScope scope: CoroutineScope,
 ) {
     private val clients = ConcurrentHashMap<String, AbsClient>()
@@ -147,7 +148,9 @@ class AccountRepository @Inject constructor(
     fun client(account: AccountEntity): AbsClient = clients.getOrPut(account.id) {
         val okHttp = okHttp(account)
         val accountHttp = if (okHttp === baseOkHttp) http else AppModule.buildHttpClient(okHttp, json)
-        AbsClient(account.serverUrl, accountHttp, DbTokenStore(account.id))
+        AbsClient(account.serverUrl, accountHttp, DbTokenStore(account.id)) { date, localMs ->
+            serverClock.recordDateHeader(account.serverUrl, date, localMs)
+        }
     }
 
     suspend fun updateHeaders(account: AccountEntity, headers: Map<String, String>) {

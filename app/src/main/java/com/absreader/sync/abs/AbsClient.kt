@@ -62,6 +62,8 @@ class AbsClient(
     val baseUrl: String,
     private val http: HttpClient,
     private val tokens: AbsTokenStore,
+    /** Gets each response's `Date` header and the device time it arrived, to estimate clock skew. */
+    private val onServerDate: ((dateHeader: String?, localMs: Long) -> Unit)? = null,
 ) {
     private val refreshMutex = Mutex()
 
@@ -189,7 +191,12 @@ class AbsClient(
         val token = tokens.accessToken() ?: throw AbsException.Unauthorized()
         var response = network { call(token) }
         if (response.status == HttpStatusCode.Unauthorized && refresh(token)) {
-            response = network { call(tokens.accessToken()!!) }
+            response = network { call(tokens.accessToken() ?: throw AbsException.Unauthorized()) }
+        }
+        onServerDate?.let { callback ->
+            val sent = response.requestTime.timestamp
+            val received = response.responseTime.timestamp
+            callback(response.headers[HttpHeaders.Date], sent + (received - sent) / 2)
         }
         return response.ensureSuccess()
     }
