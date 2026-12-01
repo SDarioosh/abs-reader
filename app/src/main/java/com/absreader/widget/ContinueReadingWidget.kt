@@ -52,7 +52,7 @@ import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.flow.first
 
-private data class WidgetBook(val itemId: String, val title: String, val author: String?, val progress: Float, val cover: Bitmap?)
+private data class WidgetBook(val itemId: String, val title: String, val author: String?, val progress: Float, val cover: Bitmap?, val downloaded: Boolean)
 
 /** Home-screen shortcut back into the book (or books) you're reading. */
 class ContinueReadingWidget : GlanceAppWidget() {
@@ -71,7 +71,7 @@ class ContinueReadingWidget : GlanceAppWidget() {
         val books = account?.let { a ->
             val client = deps.accounts().client(a)
             deps.books().observeContinueReading(a.id, limit = 3).first().map {
-                WidgetBook(it.itemId, it.title, it.author, (it.progress ?: 0.0).toFloat(), loadCover(context, client.coverUrl(it.itemId, 300)))
+                WidgetBook(it.itemId, it.title, it.author, (it.progress ?: 0.0).toFloat(), loadCover(context, client.coverUrl(it.itemId, 300)), it.filePath != null)
             }
         }.orEmpty()
         provideContent { GlanceTheme { Content(books, signedIn = account != null) } }
@@ -117,9 +117,13 @@ class ContinueReadingWidget : GlanceAppWidget() {
     @Composable
     private fun BookCell(book: WidgetBook, modifier: GlanceModifier) {
         val percent = (book.progress * 100).toInt()
+        val context = androidx.glance.LocalContext.current
+        // A book read on another device may not be downloaded here: the reader could only show an
+        // error, so open the app instead.
+        val target = if (book.downloaded) ReaderActivity.intent(context, book.itemId) else android.content.Intent(context, MainActivity::class.java)
         Column(
             modifier
-                .clickable(actionStartActivity(ReaderActivity.intent(androidx.glance.LocalContext.current, book.itemId)))
+                .clickable(actionStartActivity(target))
                 .semantics { contentDescription = "Continue ${book.title}, $percent percent read" },
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {

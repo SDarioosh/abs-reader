@@ -3,6 +3,7 @@ package com.absreader.net
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.tls.HandshakeCertificates
@@ -21,6 +22,17 @@ class HeaderParserTest {
         val headers = HeaderParser.parse("CF-Access-Client-Id: abc\n\n# comment\nX-Token:  with: colon ").getOrThrow()
         assertEquals(mapOf("CF-Access-Client-Id" to "abc", "X-Token" to "with: colon"), headers)
         assertEquals(headers, HeaderParser.parse(HeaderParser.format(headers)).getOrThrow())
+    }
+
+    @Test fun `token is only sent to the server itself`() {
+        fun on(url: String, server: String) = isOnServer(url.toHttpUrl(), server)
+        assertTrue(on("https://abs.example.com/api/items/1/cover", "https://abs.example.com"))
+        assertTrue(on("https://ABS.example.com:443/x", "https://abs.example.com"))
+        assertTrue(!on("https://abs.example.com.evil.net/api/items/1/cover", "https://abs.example.com"))
+        assertTrue(!on("http://abs.example.com/x", "https://abs.example.com"))
+        assertTrue(!on("https://abs.example.com:8443/x", "https://abs.example.com"))
+        assertTrue(on("https://host/abs/api/items/1/cover", "https://host/abs"))
+        assertTrue(!on("https://host/absolutely-not/x", "https://host/abs"))
     }
 
     @Test fun `rejects bad lines and Authorization`() {
