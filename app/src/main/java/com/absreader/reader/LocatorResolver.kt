@@ -63,6 +63,25 @@ object LocatorResolver {
         return EbookLocationCodec.buildCfi(index, elementPath, spine.idrefs.getOrNull(index))
     }
 
+    /**
+     * True when [b] is the place [a] already describes (same resource and page). Used to ignore the
+     * navigator reporting where a book opened: that isn't the reader moving, and saving it would
+     * stamp an old position as a fresh local edit. A null [a] (book never opened) matches the start.
+     */
+    fun samePlace(a: Locator?, b: Locator): Boolean {
+        if (a == null) {
+            val total = b.locations.totalProgression
+            return (total != null && total <= 0.0) || b.locations.position == 1
+        }
+        if (!a.href.removeFragment().isEquivalent(b.href.removeFragment())) return false
+        val pa = a.locations.position
+        val pb = b.locations.position
+        if (pa != null && pb != null) return pa == pb
+        val ta = a.locations.totalProgression ?: a.locations.progression ?: return false
+        val tb = b.locations.totalProgression ?: b.locations.progression ?: return false
+        return abs(ta - tb) < 0.0005
+    }
+
     private fun nearest(positions: List<Locator>, progression: Double): Locator =
         positions.minBy { abs((it.locations.totalProgression ?: 0.0) - progression) }
 

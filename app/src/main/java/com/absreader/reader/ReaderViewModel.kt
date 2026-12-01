@@ -303,7 +303,19 @@ class ReaderViewModel @Inject constructor(
         viewModelScope.launch { com.absreader.widget.ContinueReadingWidget.refresh(app) }
     }
 
+    /** Last place counted as a page turn. Starts at where the book opened, so opening isn't a turn. */
+    private var lastTurn: Locator? = null
+    private var lastTurnSet = false
+
     fun onPageTurn(locator: Locator) {
+        if (!lastTurnSet) {
+            lastTurnSet = true
+            lastTurn = ready?.lastLocator
+        }
+        // The navigator re-reports its location when it opens and after every rotation or return
+        // to the foreground; only real moves count.
+        if (LocatorResolver.samePlace(lastTurn, locator)) return
+        lastTurn = locator
         tracker?.onPageTurn(System.currentTimeMillis(), locator.locations.totalProgression ?: 0.0)
             ?.let(::saveReadingSession)
     }
@@ -360,6 +372,10 @@ class ReaderViewModel @Inject constructor(
      */
     fun savePosition(locator: Locator, elementPath: String?) {
         val session = (state.value as? ReaderState.Ready)?.session ?: return
+        // Where the book opened (or the page we last saved) isn't a new position. Saving it would
+        // stamp a possibly stale position as a fresh local edit, and that would beat a newer one
+        // from another device that the open-time pull didn't fetch in time.
+        if (LocatorResolver.samePlace(session.lastLocator, locator)) return
         session.lastLocator = locator
         val location = when (session.format) {
             BookFormat.Epub -> LocatorResolver.cfiFor(session.publication, session.spine, locator, elementPath)
