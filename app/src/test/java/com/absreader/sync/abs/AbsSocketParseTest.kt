@@ -35,6 +35,11 @@ class AbsSocketParseTest {
         assertEquals(emptyList<AbsMediaProgress>(), AbsSocket.parseUserProgress(json, "nope"))
     }
 
+    @Test fun `an empty user_updated list is a real empty list`() {
+        assertEquals(emptyList<AbsMediaProgress>(), AbsSocket.parseUserProgressOrNull(json, JSONObject("""{"mediaProgress":[]}""")))
+        assertEquals(null, AbsSocket.parseUserProgressOrNull(json, JSONObject("""{"id":"u"}""")))
+    }
+
     @Test fun `splits sub-path servers into origin and socket path`() {
         assertEquals("https://example.com", AbsSocket.origin("https://example.com/abs"))
         assertEquals("/abs", AbsSocket.basePath("https://example.com/abs/"))

@@ -2,6 +2,7 @@ package com.absreader.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,12 +24,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -93,7 +96,14 @@ fun BookCover(url: String?, title: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun BookTile(book: UiBook, onClick: () -> Unit, modifier: Modifier = Modifier) {
+fun BookTile(
+    book: UiBook,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    /** Long press (or TalkBack's long-press action), e.g. to open a menu. */
+    onLongClick: (() -> Unit)? = null,
+    onLongClickLabel: String? = null,
+) {
     val description = buildString {
         append(book.title)
         book.author?.let { append(", by $it") }
@@ -107,7 +117,18 @@ fun BookTile(book: UiBook, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Column(
         modifier
             .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick, onClickLabel = "Open details")
+            .then(
+                if (onLongClick == null) {
+                    Modifier.clickable(onClick = onClick, onClickLabel = "Open details")
+                } else {
+                    Modifier.combinedClickable(
+                        onClick = onClick,
+                        onClickLabel = "Open details",
+                        onLongClick = onLongClick,
+                        onLongClickLabel = onLongClickLabel,
+                    )
+                }
+            )
             // One announcement per tile instead of cover, badge, title and author separately.
             .clearAndSetSemantics { contentDescription = description; role = Role.Button }
             .padding(4.dp),
@@ -165,6 +186,23 @@ fun BookTile(book: UiBook, onClick: () -> Unit, modifier: Modifier = Modifier) {
             )
         }
     }
+}
+
+/** Asks before forgetting a book's reading position on every device. */
+@Composable
+fun MarkUnreadDialog(title: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Mark as unread?") },
+        text = {
+            Text(
+                "Your reading position in \"$title\" will be cleared on this device and on your " +
+                    "Audiobookshelf server. Highlights and bookmarks are kept."
+            )
+        },
+        confirmButton = { TextButton(onClick = { onDismiss(); onConfirm() }) { Text("Mark as unread") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable

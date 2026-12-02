@@ -135,6 +135,14 @@ class AbsClient(
         }
     }
 
+    /**
+     * Deletes a progress record, which returns the book to unread on every device. Takes the
+     * record's own id ([AbsMediaProgress.id]), not the library item id.
+     */
+    suspend fun deleteProgress(progressId: String) {
+        authed<Unit> { method = HttpMethod.Delete; path("/api/me/progress/$progressId") }
+    }
+
     fun coverUrl(itemId: String, width: Int = 400): String = "$baseUrl/api/items/$itemId/cover?width=$width"
 
     /**

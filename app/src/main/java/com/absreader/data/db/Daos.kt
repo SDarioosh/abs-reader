@@ -109,7 +109,7 @@ interface BookDao {
         SELECT b.accountId, b.itemId, b.libraryId, b.title, b.author, b.series, b.ebookFormat, b.filePath,
                b.fileSize, b.lastOpenedAt, p.progress, p.isFinished
         FROM books b JOIN progress p ON p.accountId = b.accountId AND p.itemId = b.itemId
-        WHERE b.accountId = :accountId AND p.isFinished = 0 AND p.progress > 0
+        WHERE b.accountId = :accountId AND p.isFinished = 0 AND p.progress > 0 AND p.hidden = 0
         ORDER BY MAX(COALESCE(b.lastOpenedAt, 0), p.localUpdatedAt, p.remoteUpdatedAt) DESC
         LIMIT :limit
         """
@@ -145,6 +145,16 @@ interface ProgressDao {
         """
     )
     suspend fun markPushed(accountId: String, itemId: String, pushedLocalUpdatedAt: Long, remoteUpdatedAt: Long)
+
+    /** Like [markPushed], for a discard: the row stays as an empty, synced position. */
+    @Query(
+        """
+        UPDATE progress SET dirty = 0, discardPending = 0, remoteUpdatedAt = :remoteUpdatedAt
+        WHERE accountId = :accountId AND itemId = :itemId AND localUpdatedAt = :pushedLocalUpdatedAt
+          AND dirty = 1 AND discardPending = 1
+        """
+    )
+    suspend fun markDiscarded(accountId: String, itemId: String, pushedLocalUpdatedAt: Long, remoteUpdatedAt: Long)
 }
 
 @Dao

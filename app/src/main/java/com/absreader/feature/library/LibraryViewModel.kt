@@ -169,10 +169,20 @@ class LibraryViewModel @Inject constructor(
         runCatching { progress.pullAll(a.id, c) }
         // Make sure books in progress elsewhere show up under "Continue reading".
         progress.observeAll(a.id).first()
-            .filter { !it.isFinished && it.progress > 0 && bookRepo.get(a.id, it.itemId) == null }
+            .filter { !it.isFinished && !it.hidden && it.progress > 0 && bookRepo.get(a.id, it.itemId) == null }
             .sortedByDescending { it.remoteUpdatedAt }
             .take(20)
             .forEach { p -> runCatching { bookRepo.cache(a.id, c.item(p.itemId)) } }
+    }
+
+    fun hideFromContinueReading(itemId: String) {
+        val a = account.value ?: return
+        viewModelScope.launch { progress.hideFromContinueReading(a.id, itemId) }
+    }
+
+    fun markUnread(itemId: String) {
+        val a = account.value ?: return
+        viewModelScope.launch { progress.markUnread(a.id, itemId) }
     }
 
     fun selectLibrary(id: String) {

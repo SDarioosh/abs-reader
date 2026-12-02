@@ -48,6 +48,7 @@ data class AbsMediaProgress(
     val episodeId: String? = null,
     val progress: Double = 0.0,
     val isFinished: Boolean = false,
+    val hideFromContinueListening: Boolean = false,
     val ebookLocation: String? = null,
     val ebookProgress: Double? = null,
     val lastUpdate: Long = 0,
@@ -60,6 +61,8 @@ data class AbsProgressUpdate(
     val ebookLocation: String?,
     val ebookProgress: Double,
     val isFinished: Boolean,
+    /** The server applies this field as sent, so it both hides and unhides. */
+    val hideFromContinueListening: Boolean = false,
 )
 
 @Serializable

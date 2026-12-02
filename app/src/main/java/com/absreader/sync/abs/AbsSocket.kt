@@ -24,6 +24,10 @@ class AbsSocket(
         fun onAuthFailed()
         /** One or more progress records; `user_updated` delivers the user's whole list at once. */
         fun onProgress(progress: List<AbsMediaProgress>)
+        /** `user_updated`: the user's complete progress list, possibly empty. */
+        fun onUserUpdated(all: List<AbsMediaProgress>) {
+            if (all.isNotEmpty()) onProgress(all)
+        }
         fun onDisconnected()
         fun onError(message: String) = Unit
     }
@@ -55,7 +59,7 @@ class AbsSocket(
             listener.onError((e as? Throwable)?.let { t -> generateSequence(t) { it.cause }.joinToString(" <- ") { it.toString() } } ?: e.toString())
         }
         socket.on("user_item_progress_updated") { args -> parseProgress(args.firstOrNull())?.let { listener.onProgress(listOf(it)) } }
-        socket.on("user_updated") { args -> parseUserProgress(json, args.firstOrNull()).takeIf { it.isNotEmpty() }?.let(listener::onProgress) }
+        socket.on("user_updated") { args -> parseUserProgressOrNull(json, args.firstOrNull())?.let(listener::onUserUpdated) }
     }
 
     fun connect() {
@@ -78,8 +82,12 @@ class AbsSocket(
 
     companion object {
         /** `user_updated` payload: the user object, whose `mediaProgress` lists every item's progress. */
-        fun parseUserProgress(json: Json, payload: Any?): List<AbsMediaProgress> {
-            val list = (payload as? JSONObject)?.optJSONArray("mediaProgress") ?: return emptyList()
+        fun parseUserProgress(json: Json, payload: Any?): List<AbsMediaProgress> =
+            parseUserProgressOrNull(json, payload).orEmpty()
+
+        /** Null when the payload has no `mediaProgress` list, so an empty list really means none. */
+        fun parseUserProgressOrNull(json: Json, payload: Any?): List<AbsMediaProgress>? {
+            val list = (payload as? JSONObject)?.optJSONArray("mediaProgress") ?: return null
             return (0 until list.length()).mapNotNull { i ->
                 list.optJSONObject(i)?.let { runCatching { json.decodeFromString<AbsMediaProgress>(it.toString()) }.getOrNull() }
             }

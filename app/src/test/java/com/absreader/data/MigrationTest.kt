@@ -66,7 +66,25 @@ class MigrationTest {
         }
     }
 
+    @Test fun `v4 to v5 keeps progress and adds hide and discard flags`() {
+        helper.createDatabase(DB5, 4).use { db ->
+            db.execSQL(
+                """INSERT INTO progress (accountId, itemId, locatorJson, progress, ebookLocation, isFinished,
+                   localUpdatedAt, remoteUpdatedAt, dirty) VALUES ('a', 'i', NULL, 0.5, 'epubcfi(/6/4!/4)', 0, 1, 2, 0)"""
+            )
+        }
+        helper.runMigrationsAndValidate(DB5, 5, true).use { db ->
+            db.query("SELECT progress, hidden, discardPending FROM progress WHERE itemId = 'i'").use { c ->
+                c.moveToFirst()
+                assertEquals(0.5, c.getDouble(0), 0.0)
+                assertEquals(0, c.getInt(1))
+                assertEquals(0, c.getInt(2))
+            }
+        }
+    }
+
     private companion object {
+        const val DB5 = "migration-test-5"
         const val DB4 = "migration-test-4"
         const val DB3 = "migration-test-3"
         const val DB = "migration-test"
