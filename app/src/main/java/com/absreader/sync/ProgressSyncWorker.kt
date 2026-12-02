@@ -26,6 +26,10 @@ class ProgressSyncWorker @AssistedInject constructor(
         Result.success()
     } catch (_: AbsException.Network) {
         if (runAttemptCount < 5) Result.retry() else Result.failure()
+    } catch (e: AbsException.Http) {
+        // Server or proxy trouble (502, 503, rate limiting) is usually temporary.
+        val transient = e.status >= 500 || e.status == 429
+        if (transient && runAttemptCount < 5) Result.retry() else Result.failure()
     } catch (_: AbsException.Unauthorized) {
         Result.failure()
     } catch (_: AbsException) {

@@ -38,12 +38,18 @@ class ProgressSyncScheduler @Inject constructor(@ApplicationContext private val 
         workManager.enqueueUniqueWork(FULL, ExistingWorkPolicy.REPLACE, request)
     }
 
+    /**
+     * Background pull every 6 hours, mainly to keep the widget current with other devices. Opening
+     * the app syncs right away and page turns push on their own, so this can be rare. Each run
+     * usually needs a token refresh (ABS access tokens last an hour), and refreshing in Android's
+     * short background windows is the riskiest moment for the session, so fewer runs is safer.
+     */
     fun schedulePeriodic() {
-        val request = PeriodicWorkRequestBuilder<ProgressSyncWorker>(30, TimeUnit.MINUTES)
+        val request = PeriodicWorkRequestBuilder<ProgressSyncWorker>(6, TimeUnit.HOURS)
             .setConstraints(networked)
             .setInputData(workDataOf(ProgressSyncWorker.KEY_PULL to true))
             .build()
-        workManager.enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.KEEP, request)
+        workManager.enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.UPDATE, request)
     }
 
     private companion object {

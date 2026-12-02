@@ -10,6 +10,8 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.OutgoingContent
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -81,6 +83,50 @@ class AbsClientTest {
         val libs = AbsClient("https://abs.test", client(engine), tokens).libraries()
         assertEquals(listOf("a", "b"), libs.map { it.id })
         assertEquals(2, libraryCalls)
+        assertEquals("new", tokens.access)
+        assertEquals("refresh-2", tokens.refresh)
+    }
+
+    /** Libraries return 401 until called with "Bearer new"; refresh answers with [refresh]. */
+    private fun refreshEngine(refresh: suspend () -> Pair<String, HttpStatusCode>) = MockEngine { request ->
+        when (request.url.encodedPath) {
+            "/api/libraries" ->
+                if (request.headers[HttpHeaders.Authorization] == "Bearer new") respond("""{"libraries":[]}""", HttpStatusCode.OK, jsonHeaders)
+                else respond("Unauthorized", HttpStatusCode.Unauthorized)
+            "/auth/refresh" -> refresh().let { (body, status) -> respond(body, status, jsonHeaders) }
+            else -> error("unexpected ${request.url}")
+        }
+    }
+
+    @Test(expected = AbsException.Unauthorized::class)
+    fun `rejected refresh token surfaces unauthorized`() = runTest {
+        val engine = refreshEngine { """{"error":"Invalid refresh token"}""" to HttpStatusCode.Unauthorized }
+        AbsClient("https://abs.test", client(engine), MemoryTokens("old", "refresh-1")).libraries()
+    }
+
+    @Test fun `server error while refreshing is not reported as an expired session`() = runTest {
+        val engine = refreshEngine { "Bad Gateway" to HttpStatusCode.BadGateway }
+        val tokens = MemoryTokens("old", "refresh-1")
+        val error = runCatching { AbsClient("https://abs.test", client(engine), tokens).libraries() }.exceptionOrNull()
+        assertTrue("expected Http, got $error", error is AbsException.Http && error.status == 502)
+        assertEquals("refresh-1", tokens.refresh)
+    }
+
+    @Test fun `refreshed tokens are saved even if the caller is cancelled mid-refresh`() = runTest {
+        val refreshStarted = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val engine = refreshEngine {
+            refreshStarted.complete(Unit)
+            release.await()
+            """{"user":{"id":"u","username":"s","accessToken":"new","refreshToken":"refresh-2"}}""" to HttpStatusCode.OK
+        }
+        val tokens = MemoryTokens("old", "refresh-1")
+        val job = launch { AbsClient("https://abs.test", client(engine), tokens).libraries() }
+        refreshStarted.await()
+        job.cancel()
+        release.complete(Unit)
+        job.join()
+        assertTrue(job.isCancelled)
         assertEquals("new", tokens.access)
         assertEquals("refresh-2", tokens.refresh)
     }

@@ -7,6 +7,7 @@ import com.absreader.data.AccountRepository
 import com.absreader.data.db.AccountEntity
 import com.absreader.di.ApplicationScope
 import com.absreader.sync.abs.AbsClient
+import com.absreader.sync.abs.AbsException
 import com.absreader.sync.abs.AbsMediaProgress
 import com.absreader.sync.abs.AbsSocket
 import kotlinx.coroutines.CoroutineScope
@@ -93,7 +94,15 @@ class LiveSyncManager @Inject constructor(
                     }
                     refreshedOnce = true
                     scope.launch {
-                        if (client.refreshAccessToken()) socket?.reauthenticate() else _status.value = Status.AuthFailed
+                        val refreshed = try {
+                            client.refreshAccessToken()
+                        } catch (_: AbsException) {
+                            // Server unreachable or erroring, not a rejected session: let the next
+                            // auth failure try again instead of reporting the user signed out.
+                            refreshedOnce = false
+                            return@launch
+                        }
+                        if (refreshed) socket?.reauthenticate() else _status.value = Status.AuthFailed
                     }
                 }
 
