@@ -32,7 +32,12 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.job
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -75,7 +80,12 @@ class ReaderActivity : AppCompatActivity() {
     private val viewModel: ReaderViewModel by viewModels()
     private var chromeVisible by mutableStateOf(false)
     private var navigator by mutableStateOf<VisualNavigator?>(null)
+    /** The navigator the input and observers below are attached to. */
     private var listenersAttachedTo: VisualNavigator? = null
+    /** Runs the coroutines that observe [listenersAttachedTo]; cancelled when it's replaced. */
+    private var navigatorScope: CoroutineScope? = null
+    /** The layout the navigator was built with. A different one needs a new navigator. */
+    private var navigatorLayout: PageLayout? = null
     private lateinit var pageCurl: PageCurlLayout
     private val selectionMenu = SelectionMenu { action -> lifecycleScope.launch { onSelectionAction(action) } }
 
@@ -103,6 +113,7 @@ class ReaderActivity : AppCompatActivity() {
             val settings = kotlinx.coroutines.runBlocking { deps.settings().currentReaderSettings() }
             supportFragmentManager.fragmentFactory =
                 NavigatorFactories.fragmentFactory(this, existing, settings, selectionMenu)
+            navigatorLayout = settings.pageLayout
             super.onCreate(savedInstanceState)
         } else {
             super.onCreate(null)
@@ -153,25 +164,47 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     private fun attachNavigator(session: ReaderSession) {
-        var fragment = supportFragmentManager.findFragmentByTag(NavigatorFactories.TAG)
-        if (fragment == null) {
-            supportFragmentManager.fragmentFactory =
-                NavigatorFactories.fragmentFactory(this, session, viewModel.readerSettings.value, selectionMenu)
-            supportFragmentManager.commitNow {
-                add(R.id.reader_container, NavigatorFactories.fragmentClass(session.format), Bundle(), NavigatorFactories.TAG)
-            }
-            fragment = supportFragmentManager.findFragmentByTag(NavigatorFactories.TAG)
+        if (supportFragmentManager.findFragmentByTag(NavigatorFactories.TAG) == null) {
+            addNavigator(session, viewModel.readerSettings.value, session.lastLocator)
         }
-        val nav = fragment as? VisualNavigator ?: return
+        val nav = supportFragmentManager.findFragmentByTag(NavigatorFactories.TAG) as? VisualNavigator ?: return
         navigator = nav
         if (listenersAttachedTo !== nav) {
             listenersAttachedTo = nav
+            navigatorScope?.cancel()
+            val scope = lifecycleScope + SupervisorJob(lifecycleScope.coroutineContext.job)
+            navigatorScope = scope
             attachInput(nav)
-            observeLocator(nav, session)
-            observeDecorations(nav)
+            observeLocator(nav, session, scope)
+            observeDecorations(nav, scope)
             viewModel.onReaderVisible()
         }
         applySettings(viewModel.readerSettings.value)
+    }
+
+    private fun addNavigator(session: ReaderSession, settings: ReaderSettings, at: Locator?) {
+        supportFragmentManager.fragmentFactory =
+            NavigatorFactories.fragmentFactory(this, session, settings, selectionMenu, initialLocator = at)
+        supportFragmentManager.commitNow {
+            add(R.id.reader_container, NavigatorFactories.fragmentClass(session.format), Bundle(), NavigatorFactories.TAG)
+        }
+        navigatorLayout = settings.pageLayout
+    }
+
+    /**
+     * Replaces the navigator with one built for [settings]' layout, open at the same place.
+     * The old navigator's observers go with it; the reading session carries on.
+     */
+    private fun rebuildNavigator(session: ReaderSession, settings: ReaderSettings) {
+        val old = supportFragmentManager.findFragmentByTag(NavigatorFactories.TAG) ?: return
+        val at = navigator?.currentLocator?.value ?: session.lastLocator
+        navigatorScope?.cancel()
+        navigatorScope = null
+        listenersAttachedTo = null
+        navigator = null
+        supportFragmentManager.commitNow { remove(old) }
+        addNavigator(session, settings, at)
+        attachNavigator(session)
     }
 
     /** Edge taps turn pages (when enabled); a tap in the middle, or any tap while controls show, toggles them. */
@@ -245,7 +278,7 @@ class ReaderActivity : AppCompatActivity() {
         nav.clearSelection()
     }
 
-    private fun observeDecorations(nav: VisualNavigator) {
+    private fun observeDecorations(nav: VisualNavigator, scope: CoroutineScope) {
         val decorable = nav as? DecorableNavigator ?: return
         decorable.addDecorationListener(GROUP_HIGHLIGHTS, object : DecorableNavigator.Listener {
             override fun onDecorationActivated(event: DecorableNavigator.OnActivatedEvent): Boolean {
@@ -253,7 +286,7 @@ class ReaderActivity : AppCompatActivity() {
                 return true
             }
         })
-        lifecycleScope.launch {
+        scope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 viewModel.annotations.collectLatest { list ->
                     val decorations = list.filter { it.type == AnnotationType.Highlight }.mapNotNull { a ->
@@ -266,7 +299,7 @@ class ReaderActivity : AppCompatActivity() {
             }
         }
         // Follow the sentence being read aloud.
-        lifecycleScope.launch {
+        scope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 viewModel.tts.state
                     .map { s -> s.utteranceLocator.takeIf { s.active && s.itemId == currentItemId() } }
@@ -318,8 +351,8 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     @OptIn(FlowPreview::class, ExperimentalReadiumApi::class)
-    private fun observeLocator(nav: VisualNavigator, session: ReaderSession) {
-        lifecycleScope.launch {
+    private fun observeLocator(nav: VisualNavigator, session: ReaderSession, scope: CoroutineScope) {
+        scope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 var replay = true // the current location, re-sent on every start: not a move
                 nav.currentLocator
@@ -403,6 +436,11 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     private fun applySettings(settings: ReaderSettings) {
+        val session = (viewModel.state.value as? ReaderState.Ready)?.session
+        if (session?.format == BookFormat.Epub && navigator != null && settings.pageLayout != navigatorLayout) {
+            rebuildNavigator(session, settings) // applies the rest of the settings once attached
+            return
+        }
         pageCurl.paperColor = settings.theme.pageColor().toInt()
         (navigator as? EpubNavigatorFragment)?.submitPreferences(settings.toEpubPreferences())
         if (settings.keepScreenOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)

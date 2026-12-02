@@ -38,6 +38,8 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.absreader.data.prefs.ReaderColumns
+import com.absreader.data.prefs.ReaderLineWidth
 import com.absreader.data.prefs.ReaderSettings
 import com.absreader.data.prefs.ReaderTextAlign
 import com.absreader.data.prefs.ReaderTheme
@@ -105,17 +107,22 @@ fun ReaderSettingsSheet(settings: ReaderSettings, update: ((ReaderSettings) -> R
         }
 
         Label("Layout")
-        SingleChoiceSegmentedButtonRow(Modifier.padding(horizontal = 24.dp)) {
-            listOf(false to "Pages", true to "Scroll").forEachIndexed { index, (scroll, label) ->
-                SegmentedButton(
-                    selected = settings.scroll == scroll,
-                    onClick = { update { it.copy(scroll = scroll) } },
-                    shape = SegmentedButtonDefaults.itemShape(index, 2),
-                ) { Text(label) }
-            }
+        ChoiceRow(listOf(false, true), settings.scroll, { if (it) "Scroll" else "Pages" }) { scroll -> update { it.copy(scroll = scroll) } }
+        if (settings.scroll) {
+            Text(
+                "Scrolling keeps lines at a standard width. Switch to Pages to choose the width and columns.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 8.dp),
+            )
+        } else {
+            Label("Text width")
+            ChoiceRow(ReaderLineWidth.entries, settings.lineWidth, { it.name }) { w -> update { it.copy(lineWidth = w) } }
+            Label("Columns")
+            ChoiceRow(ReaderColumns.entries, settings.columns, { it.name }) { c -> update { it.copy(columns = c) } }
         }
-        SliderRow("Margins", settings.pageMargins.toFloat(), 0.5f..3f, "${"%.1f".format(settings.pageMargins)}×") { v ->
-            update { it.copy(pageMargins = v.toDouble()) }
+        SliderRow("Margins", settings.pageMargins.toFloat(), 0f..3f, "${"%.1f".format(settings.pageMargins)}×") { v ->
+            update { it.copy(pageMargins = (v * 10).roundToInt() / 10.0) }
         }
 
         HorizontalDivider(Modifier.padding(vertical = 8.dp))
@@ -131,14 +138,8 @@ fun ReaderSettingsSheet(settings: ReaderSettings, update: ((ReaderSettings) -> R
                 update { it.copy(lineHeight = (v * 10).roundToInt() / 10.0) }
             }
             Label("Alignment")
-            SingleChoiceSegmentedButtonRow(Modifier.padding(horizontal = 24.dp)) {
-                ReaderTextAlign.entries.forEachIndexed { index, align ->
-                    SegmentedButton(
-                        selected = settings.textAlign == align,
-                        onClick = { update { it.copy(textAlign = align) } },
-                        shape = SegmentedButtonDefaults.itemShape(index, ReaderTextAlign.entries.size),
-                    ) { Text(if (align == ReaderTextAlign.Publisher) "Original" else align.name) }
-                }
+            ChoiceRow(ReaderTextAlign.entries, settings.textAlign, { if (it == ReaderTextAlign.Publisher) "Original" else it.name }) { align ->
+                update { it.copy(textAlign = align) }
             }
             ToggleRow("Hyphenation", settings.hyphens == true) { on -> update { it.copy(hyphens = on) } }
         }
@@ -156,6 +157,19 @@ fun ReaderSettingsSheet(settings: ReaderSettings, update: ((ReaderSettings) -> R
         ToggleRow("Volume keys turn pages", settings.volumeKeysTurnPages) { on -> update { it.copy(volumeKeysTurnPages = on) } }
         ToggleRow("Keep screen on", settings.keepScreenOn) { on -> update { it.copy(keepScreenOn = on) } }
         ToggleRow("Hide system bars", settings.immersive) { on -> update { it.copy(immersive = on) } }
+    }
+}
+
+@Composable
+private fun <T> ChoiceRow(options: List<T>, selected: T, label: (T) -> String, onSelect: (T) -> Unit) {
+    SingleChoiceSegmentedButtonRow(Modifier.padding(horizontal = 24.dp)) {
+        options.forEachIndexed { index, option ->
+            SegmentedButton(
+                selected = option == selected,
+                onClick = { onSelect(option) },
+                shape = SegmentedButtonDefaults.itemShape(index, options.size),
+            ) { Text(label(option)) }
+        }
     }
 }
 

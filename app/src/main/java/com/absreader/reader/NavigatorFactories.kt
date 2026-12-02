@@ -21,6 +21,7 @@ import org.readium.r2.navigator.preferences.FontFamily
 import org.readium.r2.navigator.preferences.TextAlign
 import org.readium.r2.navigator.preferences.Theme
 import org.readium.r2.shared.ExperimentalReadiumApi
+import org.readium.r2.shared.publication.Locator
 import org.readium.r2.shared.util.AbsoluteUrl
 
 fun ReaderSettings.toEpubPreferences(): EpubPreferences = EpubPreferences(
@@ -62,13 +63,16 @@ object NavigatorFactories {
         session: ReaderSession,
         settings: ReaderSettings,
         selectionCallback: android.view.ActionMode.Callback? = null,
+        initialLocator: Locator? = session.lastLocator,
     ): FragmentFactory {
         val appContext = context.applicationContext
         return when (session.format) {
             BookFormat.Epub -> EpubNavigatorFactory(session.publication).createFragmentFactory(
-                initialLocator = session.lastLocator,
+                initialLocator = initialLocator,
                 initialPreferences = settings.toEpubPreferences(),
-                configuration = EpubNavigatorFragment.Configuration().apply {
+                configuration = EpubNavigatorFragment.Configuration(
+                    readiumCssRsProperties = settings.pageLayout.toRsProperties(),
+                ).apply {
                     selectionActionModeCallback = selectionCallback
                 },
                 listener = object : EpubNavigatorFragment.Listener {
@@ -83,8 +87,8 @@ object NavigatorFactories {
                 },
             )
             BookFormat.Pdf -> PdfNavigatorFactory(session.publication, PdfiumEngineProvider())
-                .createFragmentFactory(initialLocator = session.lastLocator, initialPreferences = PdfiumPreferences())
-            BookFormat.Cbz -> ImageNavigatorFragment.createFactory(session.publication, session.lastLocator)
+                .createFragmentFactory(initialLocator = initialLocator, initialPreferences = PdfiumPreferences())
+            BookFormat.Cbz -> ImageNavigatorFragment.createFactory(session.publication, initialLocator)
         }
     }
 
