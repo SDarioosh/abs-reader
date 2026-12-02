@@ -48,8 +48,11 @@ data class PageLayout(val lineWidth: ReaderLineWidth, val columns: ReaderColumns
         /** 880 px at the default font size: fills the inner screen of a foldable or a tablet in portrait. */
         const val WIDE_LINE_REM = 55.0
 
-        /** Wider than any screen, so lines run to the page margins. */
-        const val UNLIMITED_REM = 1000.0
+        /**
+         * Wider than any screen, so lines run to the page margins. Kept under 1000: Readium writes
+         * lengths with a grouping separator, and "1,000rem" is not valid CSS.
+         */
+        const val UNLIMITED_REM = 999.0
 
         const val TWO_COLUMN_FLOOR_REM = 10.0
     }
