@@ -49,6 +49,9 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
+            // CI runners each generate a fresh debug key, so successive CI APKs couldn't
+            // install over one another. Sign with the stable release key when it's configured.
+            signingConfigs.findByName("release")?.let { signingConfig = it }
         }
         release {
             isMinifyEnabled = true
