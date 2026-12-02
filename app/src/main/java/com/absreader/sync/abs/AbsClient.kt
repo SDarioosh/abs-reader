@@ -24,8 +24,10 @@ import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.util.Base64
@@ -230,22 +232,43 @@ class AbsClient(
     /** Current access token, for the live socket. */
     suspend fun accessToken(): String? = tokens.accessToken()
 
-    /** Forces a token refresh (e.g. the socket rejected the token). Returns true on success. */
+    /**
+     * Forces a token refresh (e.g. the socket rejected the token). Returns true on success, false
+     * if the session is no longer valid; throws [AbsException] if the server couldn't be asked.
+     */
     suspend fun refreshAccessToken(): Boolean = tokens.accessToken()?.let { refresh(it) } ?: false
 
-    /** Returns true if a new access token is available. */
+    /**
+     * Returns true if a new access token is available, false if the server rejected the refresh
+     * token (the user must sign in again). Other failures throw: [AbsException.Network] when the
+     * server can't be reached, [AbsException.Http] for any other error status, so a server or
+     * proxy outage isn't reported as an expired session.
+     */
     private suspend fun refresh(failedToken: String): Boolean = refreshMutex.withLock {
         val current = tokens.accessToken()
         if (current != null && current != failedToken) return true // another caller refreshed already
         val refreshToken = tokens.refreshToken() ?: return false
-        val response = network {
-            http.post("$baseUrl/auth/refresh") { header("x-refresh-token", refreshToken) }
+        // ABS replaces the refresh token as soon as it gets this request, and accepts the old one
+        // for only a short grace period. If the caller is cancelled in between (Android stopping
+        // background work, say), the new token would be lost and the session with it, so finish
+        // and save the refresh even then. The HTTP client's timeouts bound how long this can take.
+        withContext(NonCancellable) {
+            val response = network {
+                http.post("$baseUrl/auth/refresh") { header("x-refresh-token", refreshToken) }
+            }
+            when {
+                response.status == HttpStatusCode.Unauthorized -> false
+                !response.status.isSuccess() ->
+                    throw AbsException.Http(response.status.value, runCatching { response.bodyAsText() }.getOrDefault(""))
+                else -> {
+                    val user = network { response.body<AbsRefreshResponse>() }.user
+                    val access = user.accessToken ?: user.token
+                        ?: throw AbsException.Http(response.status.value, "The server didn't return a token.")
+                    tokens.updateTokens(access, user.refreshToken ?: refreshToken)
+                    true
+                }
+            }
         }
-        if (!response.status.isSuccess()) return false
-        val user = response.body<AbsRefreshResponse>().user
-        val access = user.accessToken ?: user.token ?: return false
-        tokens.updateTokens(access, user.refreshToken ?: refreshToken)
-        true
     }
 
     companion object {
