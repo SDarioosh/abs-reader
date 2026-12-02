@@ -26,6 +26,9 @@ Rendering is done by the [Readium Kotlin Toolkit](https://github.com/readium/kot
   authenticating proxies) can be set at sign-in or later in Settings; they're stored encrypted.
   Servers under a sub-path (`https://host/audiobookshelf`) work.
 - Browse book libraries by title, author or series; search; sort; continue-reading shelf.
+- Long-press a book on the continue-reading shelf to remove it from the shelf (it comes back when
+  you open it again) or to mark it unread. Both sync with the server; marking unread deletes the
+  book's progress there, like "Discard progress" in the ABS web app, and works offline.
 - Download EPUB, PDF and CBZ files for offline reading.
 - Reader: paged or scrolling, light/sepia/dark/black themes, font, size, margins, line spacing,
   alignment, hyphenation, table of contents, page slider, tap-edge and volume-key page turns,

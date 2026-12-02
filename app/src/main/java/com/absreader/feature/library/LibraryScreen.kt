@@ -2,6 +2,7 @@ package com.absreader.feature.library
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -124,7 +125,12 @@ fun LibraryScreen(
                             {
                                 item(span = { GridItemSpan(maxLineSpan) }) {
                                     // Books read on another device may not be downloaded here yet: show their page instead.
-                                    ContinueReadingRow(continueReading) { b -> if (b.downloaded) readBook(b.itemId) else openBook(b.itemId) }
+                                    ContinueReadingRow(
+                                        continueReading,
+                                        onOpen = { b -> if (b.downloaded) readBook(b.itemId) else openBook(b.itemId) },
+                                        onRemove = { viewModel.hideFromContinueReading(it.itemId) },
+                                        onMarkUnread = { viewModel.markUnread(it.itemId) },
+                                    )
                                 }
                                 item(span = { GridItemSpan(maxLineSpan) }) {
                                     Text(
@@ -166,7 +172,21 @@ private fun emptyMessage(state: LibraryUiState) =
     if (state.query.isNotBlank()) "No ebooks match \"${state.query}\"." else "This library has no ebooks yet."
 
 @Composable
-private fun ContinueReadingRow(books: List<com.absreader.ui.components.UiBook>, onOpen: (com.absreader.ui.components.UiBook) -> Unit) {
+private fun ContinueReadingRow(
+    books: List<com.absreader.ui.components.UiBook>,
+    onOpen: (com.absreader.ui.components.UiBook) -> Unit,
+    onRemove: (com.absreader.ui.components.UiBook) -> Unit,
+    onMarkUnread: (com.absreader.ui.components.UiBook) -> Unit,
+) {
+    var menuFor by remember { mutableStateOf<String?>(null) }
+    var confirmUnread by remember { mutableStateOf<com.absreader.ui.components.UiBook?>(null) }
+    confirmUnread?.let { book ->
+        com.absreader.ui.components.MarkUnreadDialog(
+            book.title,
+            onConfirm = { onMarkUnread(book) },
+            onDismiss = { confirmUnread = null },
+        )
+    }
     Column {
         Text(
             "Continue reading",
@@ -175,7 +195,25 @@ private fun ContinueReadingRow(books: List<com.absreader.ui.components.UiBook>, 
         )
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
             items(books, key = { it.itemId }) { book ->
-                BookTile(book, onClick = { onOpen(book) }, modifier = Modifier.width(112.dp))
+                Box {
+                    BookTile(
+                        book,
+                        onClick = { onOpen(book) },
+                        modifier = Modifier.width(112.dp),
+                        onLongClick = { menuFor = book.itemId },
+                        onLongClickLabel = "More options",
+                    )
+                    DropdownMenu(expanded = menuFor == book.itemId, onDismissRequest = { menuFor = null }) {
+                        DropdownMenuItem(
+                            text = { Text("Remove from Continue reading") },
+                            onClick = { menuFor = null; onRemove(book) },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Mark as unread") },
+                            onClick = { menuFor = null; confirmUnread = book },
+                        )
+                    }
+                }
             }
         }
     }

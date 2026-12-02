@@ -80,6 +80,52 @@ class ProgressRepository @Inject constructor(
         )
     }
 
+    /**
+     * Hides the book from "Continue reading" here and on the server, keeping its position. Opening
+     * it again (any position change) shows it again.
+     */
+    suspend fun hideFromContinueReading(
+        accountId: String,
+        itemId: String,
+        now: Long = clock.now(ClockOffsets.serverOf(accountId)),
+    ) {
+        mutex.withLock {
+            val existing = dao.get(accountId, itemId) ?: return
+            if (existing.hidden) return
+            dao.upsert(existing.copy(hidden = true, localUpdatedAt = now, dirty = true))
+        }
+        scheduler.schedulePush()
+    }
+
+    /**
+     * Marks the book unread: forgets the position here and deletes the server's progress record,
+     * so it's unread on every device. Works offline; the delete is sent with the next push.
+     */
+    suspend fun markUnread(
+        accountId: String,
+        itemId: String,
+        now: Long = clock.now(ClockOffsets.serverOf(accountId)),
+    ) {
+        mutex.withLock {
+            val existing = dao.get(accountId, itemId)
+            dao.upsert(
+                ProgressEntity(
+                    accountId = accountId,
+                    itemId = itemId,
+                    locatorJson = null,
+                    progress = 0.0,
+                    ebookLocation = null,
+                    isFinished = false,
+                    localUpdatedAt = now,
+                    remoteUpdatedAt = existing?.remoteUpdatedAt ?: 0,
+                    dirty = true,
+                    discardPending = true,
+                )
+            )
+        }
+        scheduler.schedulePush()
+    }
+
     /** Merges one server progress record. Returns true if the local copy changed. */
     suspend fun applyRemote(accountId: String, remote: AbsMediaProgress): Boolean = mutex.withLock {
         applyLocked(accountId, remote, dao.get(accountId, remote.libraryItemId))
@@ -110,7 +156,8 @@ class ProgressRepository @Inject constructor(
         return when (ProgressMerge.decide(local, remote)) {
             ProgressMerge.Decision.KeepLocal -> false
             ProgressMerge.Decision.AcknowledgeOnly -> {
-                dao.upsert(local!!.copy(remoteUpdatedAt = remote.lastUpdate, dirty = false))
+                // Same position, but the server may have hidden or unhidden it.
+                dao.upsert(local!!.copy(remoteUpdatedAt = remote.lastUpdate, dirty = false, hidden = remote.hideFromContinueListening))
                 false
             }
             ProgressMerge.Decision.TakeRemote -> {
@@ -122,6 +169,7 @@ class ProgressRepository @Inject constructor(
                         progress = (remote.ebookProgress ?: if (remote.isFinished) 1.0 else 0.0).coerceIn(0.0, 1.0),
                         ebookLocation = remote.ebookLocation,
                         isFinished = remote.isFinished,
+                        hidden = remote.hideFromContinueListening,
                         localUpdatedAt = local?.localUpdatedAt ?: 0,
                         remoteUpdatedAt = remote.lastUpdate,
                         dirty = false,
@@ -140,8 +188,37 @@ class ProgressRepository @Inject constructor(
         false
     }
 
+    /**
+     * Fetches the user's whole progress list. Books whose server record is gone (marked unread
+     * on another device, e.g. "Discard progress" in the ABS web app) are reset to unread here.
+     */
     suspend fun pullAll(accountId: String, client: AbsClient) {
-        applyRemoteAll(accountId, client.me().mediaProgress)
+        val requestedAt = clock.now(ClockOffsets.serverOf(accountId))
+        val all = client.me().mediaProgress
+        applyRemoteAll(accountId, all)
+        resetMissing(accountId, all, requestedAt)
+    }
+
+    /**
+     * True if [all], a complete progress list (the socket's `user_updated`), lacks a book this
+     * device knows the server had. The caller then runs [pullAll], which checks with a fresh
+     * request: socket events can be older than our latest push.
+     */
+    suspend fun hasMissing(accountId: String, all: List<AbsMediaProgress>): Boolean {
+        val ids = all.mapTo(HashSet()) { it.libraryItemId }
+        return dao.getAll(accountId).any { ProgressMerge.wasOnServer(it) && it.itemId !in ids }
+    }
+
+    private suspend fun resetMissing(accountId: String, all: List<AbsMediaProgress>, requestedAtServerMs: Long) {
+        val ids = all.mapTo(HashSet()) { it.libraryItemId }
+        mutex.withLock {
+            for (local in dao.getAll(accountId)) {
+                if (local.itemId in ids || !ProgressMerge.missingMeansDeleted(local, requestedAtServerMs)) continue
+                dao.upsert(
+                    local.copy(locatorJson = null, progress = 0.0, ebookLocation = null, isFinished = false, hidden = false)
+                )
+            }
+        }
     }
 
     /** Pushes every dirty row. Throws [AbsException.Network] so the worker can retry. */
@@ -150,11 +227,15 @@ class ProgressRepository @Inject constructor(
         for (row in dao.getDirty()) {
             val account = accountDao.get(row.accountId) ?: continue
             val client = accounts.client(account)
-            val sentAt = System.currentTimeMillis()
             try {
+                if (row.discardPending) {
+                    pushDiscard(row, client, account.serverUrl)
+                    continue
+                }
+                val sentAt = System.currentTimeMillis()
                 client.updateProgress(
                     row.itemId,
-                    AbsProgressUpdate(row.ebookLocation, row.progress, row.isFinished),
+                    AbsProgressUpdate(row.ebookLocation, row.progress, row.isFinished, row.hidden),
                 )
                 dao.markPushed(
                     row.accountId, row.itemId, row.localUpdatedAt,
@@ -164,12 +245,35 @@ class ProgressRepository @Inject constructor(
                 networkError = e
             } catch (_: AbsException.NotFound) {
                 // Item removed from the server; nothing to sync to.
-                dao.markPushed(row.accountId, row.itemId, row.localUpdatedAt, row.remoteUpdatedAt)
+                if (row.discardPending) {
+                    dao.markDiscarded(row.accountId, row.itemId, row.localUpdatedAt, row.remoteUpdatedAt)
+                } else {
+                    dao.markPushed(row.accountId, row.itemId, row.localUpdatedAt, row.remoteUpdatedAt)
+                }
             } catch (_: AbsException) {
                 // Signed out or a server error for this item: leave it dirty and push the rest.
             }
         }
         networkError?.let { throw it }
+    }
+
+    /**
+     * Deletes the server's record for a book marked unread here. The delete takes the record's own
+     * id, so it's looked up first. If the book was read on another device after it was marked
+     * unread here, that newer position wins and nothing is deleted.
+     */
+    private suspend fun pushDiscard(row: ProgressEntity, client: AbsClient, serverUrl: String) {
+        val sentAt = System.currentTimeMillis()
+        val remote = client.progress(row.itemId)
+        if (remote != null && remote.lastUpdate > row.localUpdatedAt) {
+            applyRemote(row.accountId, remote)
+            return
+        }
+        remote?.id?.let { client.deleteProgress(it) }
+        dao.markDiscarded(
+            row.accountId, row.itemId, row.localUpdatedAt,
+            ProgressMerge.pushedRemoteUpdatedAt(clock.toServer(serverUrl, sentAt), row.remoteUpdatedAt),
+        )
     }
 }
 
@@ -188,6 +292,18 @@ object ProgressMerge {
 
     /** `Date` headers have one-second resolution. */
     const val CLOCK_UNCERTAINTY_MS = 1_000L
+
+    /** True if [local] holds a position the server has confirmed it had. */
+    fun wasOnServer(local: ProgressEntity): Boolean =
+        !local.dirty && !local.discardPending && local.remoteUpdatedAt > 0 && (local.progress > 0 || local.isFinished)
+
+    /**
+     * Whether [local]'s absence from a full progress list requested at [requestedAtServerMs] means
+     * the server deleted it. A record we pushed just before the request may not be in the list
+     * yet, so recent ones are kept.
+     */
+    fun missingMeansDeleted(local: ProgressEntity, requestedAtServerMs: Long): Boolean =
+        wasOnServer(local) && local.remoteUpdatedAt + 2 * CLOCK_UNCERTAINTY_MS < requestedAtServerMs
 
     fun decide(local: ProgressEntity?, remote: AbsMediaProgress): Decision {
         if (local == null) return Decision.TakeRemote

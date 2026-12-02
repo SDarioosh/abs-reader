@@ -209,6 +209,18 @@ class BookDetailViewModel @Inject constructor(
         viewModelScope.launch { downloads.delete(account.id, id) }
     }
 
+    fun markUnread() {
+        val account = accounts.activeAccount.value ?: return
+        val id = itemId.value ?: return
+        viewModelScope.launch { progress.markUnread(account.id, id) }
+    }
+
+    fun hideFromContinueReading() {
+        val account = accounts.activeAccount.value ?: return
+        val id = itemId.value ?: return
+        viewModelScope.launch { progress.hideFromContinueReading(account.id, id) }
+    }
+
     fun setFinished(finished: Boolean) {
         val account = accounts.activeAccount.value ?: return
         val id = itemId.value ?: return
@@ -229,6 +241,14 @@ fun BookDetailScreen(
     LaunchedEffect(Unit) { viewModel.openReader.collect(onRead) }
     val state by viewModel.state.collectAsStateWithLifecycle()
     var menu by remember { mutableStateOf(false) }
+    var confirmUnread by remember { mutableStateOf(false) }
+    if (confirmUnread) {
+        com.absreader.ui.components.MarkUnreadDialog(
+            state.title.ifBlank { "this book" },
+            onConfirm = viewModel::markUnread,
+            onDismiss = { confirmUnread = false },
+        )
+    }
 
     Scaffold(
         topBar = {
@@ -243,6 +263,19 @@ fun BookDetailScreen(
                             text = { Text(if (finished) "Mark as not finished" else "Mark as finished") },
                             onClick = { menu = false; viewModel.setFinished(!finished) },
                         )
+                        val p = state.progress
+                        if (p != null && !p.isFinished && !p.hidden && p.progress > 0) {
+                            DropdownMenuItem(
+                                text = { Text("Remove from Continue reading") },
+                                onClick = { menu = false; viewModel.hideFromContinueReading() },
+                            )
+                        }
+                        if (p != null && (p.isFinished || p.progress > 0)) {
+                            DropdownMenuItem(
+                                text = { Text("Mark as unread") },
+                                onClick = { menu = false; confirmUnread = true },
+                            )
+                        }
                         if (state.downloaded) {
                             DropdownMenuItem(
                                 text = { Text("Remove download") },

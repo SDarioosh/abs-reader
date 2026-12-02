@@ -61,6 +61,14 @@ data class ProgressEntity(
     val remoteUpdatedAt: Long,
     /** True while a local change hasn't been pushed. */
     val dirty: Boolean,
+    /** Hidden from "Continue reading" (ABS `hideFromContinueListening`). Reading again clears it. */
+    @androidx.room.ColumnInfo(defaultValue = "0") val hidden: Boolean = false,
+    /**
+     * The user marked the book unread on this device and the server's copy hasn't been deleted yet.
+     * The row keeps an empty position until then, and stays afterwards as a marker so late copies
+     * of the old progress from the server aren't taken.
+     */
+    @androidx.room.ColumnInfo(defaultValue = "0") val discardPending: Boolean = false,
 )
 
 enum class AnnotationType { Bookmark, Highlight }

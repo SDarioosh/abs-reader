@@ -6,6 +6,7 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import com.absreader.data.AccountRepository
 import com.absreader.data.db.AccountEntity
 import com.absreader.di.ApplicationScope
+import com.absreader.sync.abs.AbsClient
 import com.absreader.sync.abs.AbsMediaProgress
 import com.absreader.sync.abs.AbsSocket
 import kotlinx.coroutines.CoroutineScope
@@ -97,7 +98,11 @@ class LiveSyncManager @Inject constructor(
                 }
 
                 override fun onProgress(progress: List<AbsMediaProgress>) {
-                    events.trySend(account.id to progress)
+                    events.trySend(Batch(account.id, progress))
+                }
+
+                override fun onUserUpdated(all: List<AbsMediaProgress>) {
+                    events.trySend(Batch(account.id, all, completeFrom = client))
                 }
 
                 override fun onDisconnected() {
@@ -111,13 +116,22 @@ class LiveSyncManager @Inject constructor(
      * Socket events are merged one batch at a time, in arrival order. A burst of `user_updated`
      * events (each carrying the whole progress list) used to start one coroutine per record.
      */
-    private val events = kotlinx.coroutines.channels.Channel<Pair<String, List<AbsMediaProgress>>>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+    private val events = kotlinx.coroutines.channels.Channel<Batch>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+
+    /** [completeFrom] is set when [records] is the user's whole list (`user_updated`). */
+    private class Batch(val accountId: String, val records: List<AbsMediaProgress>, val completeFrom: AbsClient? = null)
 
     init {
         scope.launch {
-            for ((accountId, batch) in events) {
-                runCatching { progress.applyRemoteAll(accountId, batch) }.getOrDefault(emptyList()).forEach { remote ->
+            for (batch in events) {
+                val accountId = batch.accountId
+                runCatching { progress.applyRemoteAll(accountId, batch.records) }.getOrDefault(emptyList()).forEach { remote ->
                     _changes.tryEmit(RemoteProgressChange(accountId, remote.libraryItemId, remote.ebookProgress ?: 0.0))
+                }
+                // A book missing from the whole list may have been marked unread elsewhere.
+                val client = batch.completeFrom ?: continue
+                if (runCatching { progress.hasMissing(accountId, batch.records) }.getOrDefault(false)) {
+                    runCatching { progress.pullAll(accountId, client) }
                 }
             }
         }
