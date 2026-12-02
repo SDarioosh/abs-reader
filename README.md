@@ -32,6 +32,8 @@ Rendering is done by the [Readium Kotlin Toolkit](https://github.com/readium/kot
 - Download EPUB, PDF and CBZ files for offline reading.
 - Reader: paged or scrolling, light/sepia/dark/black themes, font, size, margins, line spacing,
   alignment, hyphenation, table of contents, page slider, tap-edge and volume-key page turns,
+  text width (standard, wide or full) and one or two columns, so text fills foldables and tablets
+  in either orientation,
   and a page-curl animation that follows your finger (can be turned off for e-ink screens).
 - Highlights in five colors with notes, and bookmarks. Browse them from the contents sheet, share
   them as Markdown, or back them up and restore them as JSON. They're stored on the device only

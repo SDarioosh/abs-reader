@@ -8,6 +8,17 @@ enum class ReaderTheme { Light, Sepia, Dark, Black }
 @Serializable
 enum class ReaderTextAlign { Publisher, Start, Justify }
 
+/**
+ * How long a line of text may get. Standard is Readium's typographic default, which leaves wide
+ * side margins on foldables and tablets; Full lets text run to the page margins.
+ */
+@Serializable
+enum class ReaderLineWidth { Standard, Wide, Full }
+
+/** Text columns per page in paged mode. Auto shows two on wide or sideways screens. */
+@Serializable
+enum class ReaderColumns { Auto, One, Two }
+
 @Serializable
 data class ReaderSettings(
     val theme: ReaderTheme = ReaderTheme.Light,
@@ -18,6 +29,8 @@ data class ReaderSettings(
     /** Null means the publisher's line height. */
     val lineHeight: Double? = null,
     val pageMargins: Double = 1.0,
+    val lineWidth: ReaderLineWidth = ReaderLineWidth.Wide,
+    val columns: ReaderColumns = ReaderColumns.Auto,
     val textAlign: ReaderTextAlign = ReaderTextAlign.Publisher,
     val hyphens: Boolean? = null,
     val scroll: Boolean = false,
