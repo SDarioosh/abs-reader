@@ -1,0 +1,1 @@
+• E-ink mode for Onyx Boox, MobiScribe, Bigme and other e-ink readers: black-and-white colors, instant page turns, no animations, and highlights drawn as shades and underlines. It's on by default on e-ink devices and can be switched in Settings > Appearance.
