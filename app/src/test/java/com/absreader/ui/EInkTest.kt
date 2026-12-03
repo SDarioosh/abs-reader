@@ -1,5 +1,6 @@
 package com.absreader.ui
 
+import android.app.Application
 import com.absreader.data.prefs.ReaderSettings
 import com.absreader.data.prefs.ReaderTheme
 import com.absreader.reader.Annotations
@@ -11,8 +12,14 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
 import org.readium.r2.navigator.preferences.Theme
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+// Robolectric because Readium's EpubPreferences calls into Android when it's built.
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = Application::class)
 class EInkTest {
 
     @Test
