@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.absreader.data.BookFormat
 import com.absreader.data.prefs.ReaderTheme
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.readium.r2.navigator.VisualNavigator
 import org.readium.r2.shared.publication.Link
@@ -212,7 +213,18 @@ fun ReaderOverlay(
                             )
                         }
                     }
-                    if (!chromeVisible && !ttsHere) ProgressFooter(session, locator, settings.theme, eink)
+                    if (!chromeVisible && !ttsHere) {
+                        // EPUB screens are counted in the page itself, after it lays out again.
+                        var pages by remember { mutableStateOf<ChapterPages?>(null) }
+                        if (isEpub && !settings.scroll) {
+                            LaunchedEffect(locator, settings) {
+                                delay(150)
+                                pages = ChapterPages.of(navigator)
+                            }
+                        }
+                        val left = if (isEpub) pages?.left.takeIf { !settings.scroll } else positionsLeft(session, locator)
+                        ProgressFooter(locator, left, settings.theme, eink)
+                    }
                 }
 
                 SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp))
@@ -337,12 +349,16 @@ private fun BottomBar(
 }
 
 /** Small always-on footer while reading: chapter progress and overall percentage. */
-@Composable
-private fun ProgressFooter(session: ReaderSession, locator: Locator?, theme: ReaderTheme, eink: Boolean) {
-    val total = locator?.locations?.totalProgression ?: return
-    val position = locator.locations.position
+/** Pages left in the chapter where a position is a page (PDF and comics). */
+private fun positionsLeft(session: ReaderSession, locator: Locator?): Int? {
+    val position = locator?.locations?.position ?: return null
     val inChapter = session.positions.filter { it.href == locator.href }
-    val left = if (position != null && inChapter.isNotEmpty()) (inChapter.last().locations.position ?: position) - position else null
+    return if (inChapter.isNotEmpty()) (inChapter.last().locations.position ?: position) - position else null
+}
+
+@Composable
+private fun ProgressFooter(locator: Locator?, left: Int?, theme: ReaderTheme, eink: Boolean) {
+    val total = locator?.locations?.totalProgression ?: return
     val dark = theme == ReaderTheme.Dark || theme == ReaderTheme.Black
     Row(
         Modifier
@@ -358,12 +374,7 @@ private fun ProgressFooter(session: ReaderSession, locator: Locator?, theme: Rea
             else -> Color(0xFF707070)
         }
         Text(
-            when (left) {
-                null -> ""
-                0 -> "Last page in chapter"
-                1 -> "1 page left in chapter"
-                else -> "$left pages left in chapter"
-            },
+            chapterPagesLeftLabel(left),
             style = MaterialTheme.typography.labelSmall,
             color = color,
         )

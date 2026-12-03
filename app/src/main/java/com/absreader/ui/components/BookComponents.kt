@@ -113,7 +113,7 @@ fun BookTile(
 ) {
     val description = buildString {
         append(book.title)
-        book.author?.let { append(", by $it") }
+        book.author?.takeIf { it.isNotBlank() }?.let { append(", by $it") }
         when {
             book.finished -> append(", finished")
             (book.progress ?: 0.0) > 0 -> append(", ${((book.progress ?: 0.0) * 100).toInt()} percent read")
@@ -183,7 +183,7 @@ fun BookTile(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 4.dp),
         )
-        book.author?.let {
+        book.author?.takeIf { it.isNotBlank() }?.let {
             Text(
                 it,
                 style = MaterialTheme.typography.bodySmall,

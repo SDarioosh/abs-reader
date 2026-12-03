@@ -98,7 +98,7 @@ class TtsController @Inject constructor(
                     main.launch { stop() }
                 }
             },
-            initialLocator = from,
+            initialLocator = TtsStart.resolve(publication, from),
             initialPreferences = AndroidTtsPreferences(speed = speed, pitch = pitch),
         ).getOrElse {
             onRelease()

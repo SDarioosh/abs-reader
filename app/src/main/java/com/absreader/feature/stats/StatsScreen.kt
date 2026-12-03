@@ -107,13 +107,13 @@ fun StatsScreen(openBook: (String) -> Unit, modifier: Modifier = Modifier, viewM
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 StatCard("Today", formatDuration(s.todayMs), Modifier.weight(1f))
-                StatCard("Streak", "${s.currentStreak} day${if (s.currentStreak == 1) "" else "s"}", Modifier.weight(1f))
+                StatCard("Streak", days(s.currentStreak), Modifier.weight(1f))
                 StatCard("Total", formatDuration(s.totalMs), Modifier.weight(1f))
             }
             WeekChart(s)
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 StatCard("Books finished", ui.finishedBooks.toString(), Modifier.weight(1f))
-                StatCard("Longest streak", "${s.longestStreak} days", Modifier.weight(1f))
+                StatCard("Longest streak", days(s.longestStreak), Modifier.weight(1f))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 StatCard("Avg per reading day", formatDuration(s.averagePerReadingDayMs), Modifier.weight(1f))
@@ -194,3 +194,5 @@ private fun WeekChart(stats: ReadingStats) {
         }
     }
 }
+
+internal fun days(n: Int) = if (n == 1) "1 day" else "$n days"

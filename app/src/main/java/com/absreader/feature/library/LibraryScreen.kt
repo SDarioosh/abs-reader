@@ -139,6 +139,16 @@ fun LibraryScreen(
                                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
                                     )
                                 }
+                                if (books.isEmpty() && !state.loading) {
+                                    item(span = { GridItemSpan(maxLineSpan) }) {
+                                        Text(
+                                            emptyMessage(state),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+                                        )
+                                    }
+                                }
                             }
                         } else null,
                     )
