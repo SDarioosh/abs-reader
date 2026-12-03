@@ -14,6 +14,7 @@ import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Logout
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -68,7 +69,11 @@ class SettingsViewModel @Inject constructor(
     private val trackerSync: com.absreader.trackers.TrackerSyncScheduler,
     private val downloads: com.absreader.download.Downloads,
     private val progress: com.absreader.sync.ProgressRepository,
+    val updater: com.absreader.update.AppUpdater,
 ) : ViewModel() {
+    val autoCheckUpdates = settings.autoCheckUpdates.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+    fun setAutoCheckUpdates(enabled: Boolean) = viewModelScope.launch { settings.setAutoCheckUpdates(enabled) }
+
     val liveStatus = liveSync.status
 
     data class TrackerRow(val id: com.absreader.trackers.TrackerId, val available: Boolean, val connected: Boolean, val account: String?)
@@ -170,6 +175,8 @@ fun SettingsScreen(
     val trackerRows by viewModel.trackerRows.collectAsStateWithLifecycle()
     val autoMatch by viewModel.autoMatch.collectAsStateWithLifecycle()
     val liveStatus by viewModel.liveStatus.collectAsStateWithLifecycle()
+    val updateState by viewModel.updater.state.collectAsStateWithLifecycle()
+    val autoCheckUpdates by viewModel.autoCheckUpdates.collectAsStateWithLifecycle()
     val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     Scaffold(modifier = modifier, topBar = { TopAppBar(title = { Text("Settings") }) }) { padding ->
@@ -320,6 +327,16 @@ fun SettingsScreen(
                 headlineContent = { Text("ABS Reader ${BuildConfig.VERSION_NAME}") },
                 supportingContent = { Text("Rendering by the Readium Kotlin Toolkit (BSD-3-Clause).") },
             )
+            if (viewModel.updater.supported) {
+                UpdateRows(
+                    state = updateState,
+                    debugBuild = viewModel.updater.isDebugBuild,
+                    autoCheck = autoCheckUpdates,
+                    onCheck = viewModel.updater::checkNow,
+                    onShow = viewModel.updater::showDialog,
+                    onAutoCheckChange = viewModel::setAutoCheckUpdates,
+                )
+            }
         }
     }
 
@@ -417,6 +434,49 @@ fun SettingsScreen(
                 }) { Text("Sign out") }
             },
             dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun UpdateRows(
+    state: com.absreader.update.UpdateState,
+    debugBuild: Boolean,
+    autoCheck: Boolean,
+    onCheck: () -> Unit,
+    onShow: () -> Unit,
+    onAutoCheckChange: (Boolean) -> Unit,
+) {
+    val pending = when (state) {
+        is com.absreader.update.UpdateState.Available -> state.update
+        is com.absreader.update.UpdateState.NeedsPermission -> state.update
+        is com.absreader.update.UpdateState.Downloading -> state.update
+        is com.absreader.update.UpdateState.Installing -> state.update
+        is com.absreader.update.UpdateState.Failed -> state.update
+        else -> null
+    }
+    ListItem(
+        leadingContent = { Icon(Icons.Outlined.SystemUpdate, null) },
+        headlineContent = { Text(if (pending != null) "Update to ${pending.version}" else "Check for updates") },
+        supportingContent = {
+            Text(
+                when (state) {
+                    com.absreader.update.UpdateState.Checking -> "Checking GitHub…"
+                    com.absreader.update.UpdateState.UpToDate -> "You have the latest version."
+                    is com.absreader.update.UpdateState.Downloading -> "Downloading…"
+                    is com.absreader.update.UpdateState.Installing -> "Installing…"
+                    is com.absreader.update.UpdateState.Failed -> state.message
+                    else -> if (pending != null) "Tap to see what's new and install it." else "Looks for a new release on GitHub."
+                } + if (debugBuild) " Debug build: an update installs the release app alongside this one." else "",
+            )
+        },
+        modifier = Modifier.clickable { if (pending != null) onShow() else onCheck() },
+    )
+    if (!debugBuild) {
+        ListItem(
+            headlineContent = { Text("Check for updates automatically") },
+            supportingContent = { Text("When the app starts, at most twice a day.") },
+            trailingContent = { Switch(checked = autoCheck, onCheckedChange = onAutoCheckChange) },
         )
     }
 }

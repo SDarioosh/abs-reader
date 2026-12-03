@@ -123,6 +123,16 @@ git push origin v0.5.0
 The Release workflow runs the tests, builds the signed APK and attaches it to a GitHub release,
 using `fastlane/metadata/android/en-US/changelogs/<versionCode>.txt` as the notes.
 
+### App updates
+
+The app updates itself from this repository's latest GitHub release. Release builds check when
+they start, at most twice a day; anyone can check from Settings > About. The app compares the
+release tag (`v0.8.0`) with its `versionName`, downloads the release's APK, verifies it against
+GitHub's SHA-256 digest, and hands it to Android's installer. Android checks that the APK is
+signed with the same key, so updates only install over builds signed with the release key.
+Bump `versionName` and `versionCode` before tagging. To update from a fork's releases, set the
+`updateRepo` Gradle property (`owner/name`); an empty value turns updates off.
+
 Store and F-Droid listing text, the icon and screenshots are in `fastlane/metadata/android/en-US/`.
 F-Droid also requires an open-source license, which this repository doesn't have yet.
 

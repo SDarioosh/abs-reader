@@ -29,6 +29,7 @@ import javax.inject.Inject
 class MainViewModel @Inject constructor(
     accounts: AccountRepository,
     settings: SettingsRepository,
+    val updater: com.absreader.update.AppUpdater,
 ) : ViewModel() {
     /** Null while loading; then whether an account exists. */
     private val _signedIn = MutableStateFlow<Boolean?>(null)
@@ -40,6 +41,7 @@ class MainViewModel @Inject constructor(
 
     init {
         viewModelScope.launch { _signedIn.value = accounts.awaitActiveAccount() != null }
+        updater.checkInBackground()
     }
 }
 
@@ -57,6 +59,7 @@ class MainActivity : ComponentActivity() {
             val eink by viewModel.einkMode.collectAsStateWithLifecycle()
             AbsReaderTheme(theme, dynamic, eink) {
                 signedIn?.let { AppNavHost(startSignedIn = it) }
+                com.absreader.update.UpdateDialogHost(viewModel.updater)
             }
         }
     }

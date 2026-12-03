@@ -25,6 +25,10 @@ android {
         // ~/.gradle/gradle.properties or the HARDCOVER_CLIENT_ID environment variable.
         val hardcoverClientId = (findProperty("hardcoverClientId") as String?) ?: System.getenv("HARDCOVER_CLIENT_ID") ?: ""
         buildConfigField("String", "HARDCOVER_CLIENT_ID", "\"$hardcoverClientId\"")
+
+        // The public GitHub repository whose releases the app updates from ("" turns updates off).
+        val updateRepo = (findProperty("updateRepo") as String?) ?: "SDarioosh/abs-reader"
+        buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
     }
 
     // Release signing comes from Gradle properties or environment variables, never the repo:

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.absreader.sync.abs.AbsSort
@@ -91,6 +92,26 @@ class SettingsRepository @Inject constructor(
         store.edit { it[EINK_MODE] = enabled }
     }
 
+    /** Whether the app looks for a new GitHub release when it starts. */
+    val autoCheckUpdates: Flow<Boolean> = store.data.map { it[AUTO_CHECK_UPDATES] ?: true }.distinctUntilChanged()
+
+    suspend fun setAutoCheckUpdates(enabled: Boolean) {
+        store.edit { it[AUTO_CHECK_UPDATES] = enabled }
+    }
+
+    val lastUpdateCheck: Flow<Long> = store.data.map { it[LAST_UPDATE_CHECK] ?: 0L }
+
+    suspend fun setLastUpdateCheck(millis: Long) {
+        store.edit { it[LAST_UPDATE_CHECK] = millis }
+    }
+
+    /** A version the user chose to skip: the app doesn't offer it again on its own. */
+    val skippedUpdateVersion: Flow<String?> = store.data.map { it[SKIPPED_UPDATE] }
+
+    suspend fun setSkippedUpdateVersion(version: String) {
+        store.edit { it[SKIPPED_UPDATE] = version }
+    }
+
     private fun Preferences.readerSettings(): ReaderSettings =
         this[READER]?.let { runCatching { json.decodeFromString<ReaderSettings>(it) }.getOrNull() } ?: ReaderSettings()
 
@@ -102,5 +123,8 @@ class SettingsRepository @Inject constructor(
         val APP_THEME = stringPreferencesKey("app_theme")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         val EINK_MODE = booleanPreferencesKey("eink_mode")
+        val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+        val LAST_UPDATE_CHECK = longPreferencesKey("last_update_check")
+        val SKIPPED_UPDATE = stringPreferencesKey("skipped_update_version")
     }
 }
