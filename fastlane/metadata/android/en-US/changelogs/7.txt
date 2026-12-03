@@ -1,0 +1,4 @@
+• Default library: choose the library the app opens to in Settings > Default library, or keep the last one you browsed.
+• Read aloud now starts on the page you're reading instead of going back to the start of the chapter.
+• "Pages left in chapter" counts real screens, so it follows text size, columns and rotation.
+• Small fixes: "1 day" streaks in Stats, an empty-library message, and screen-reader labels for books without an author.
