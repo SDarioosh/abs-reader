@@ -1,0 +1,2 @@
+• App updates: ABS Reader checks GitHub for new releases when it starts and offers to install them. You can also check from Settings > About, skip a version, or turn the automatic check off.
+• Updates are downloaded from the GitHub release, checked against GitHub's checksum, and installed with Android's installer. The first time, Android asks you to allow ABS Reader to install apps.
