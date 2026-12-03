@@ -14,6 +14,7 @@ import com.absreader.data.prefs.AppTheme
 import com.absreader.data.prefs.SettingsRepository
 import com.absreader.ui.AppNavHost
 import com.absreader.ui.theme.AbsReaderTheme
+import com.absreader.ui.theme.EInk
 import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,6 +36,7 @@ class MainViewModel @Inject constructor(
 
     val appTheme = settings.appTheme.stateIn(viewModelScope, SharingStarted.Eagerly, AppTheme.System)
     val dynamicColor = settings.dynamicColor.stateIn(viewModelScope, SharingStarted.Eagerly, true)
+    val einkMode = settings.einkMode.stateIn(viewModelScope, SharingStarted.Eagerly, EInk.isEInkDevice)
 
     init {
         viewModelScope.launch { _signedIn.value = accounts.awaitActiveAccount() != null }
@@ -52,7 +54,8 @@ class MainActivity : ComponentActivity() {
             val signedIn by viewModel.signedIn.collectAsStateWithLifecycle()
             val theme by viewModel.appTheme.collectAsStateWithLifecycle()
             val dynamic by viewModel.dynamicColor.collectAsStateWithLifecycle()
-            AbsReaderTheme(theme, dynamic) {
+            val eink by viewModel.einkMode.collectAsStateWithLifecycle()
+            AbsReaderTheme(theme, dynamic, eink) {
                 signedIn?.let { AppNavHost(startSignedIn = it) }
             }
         }

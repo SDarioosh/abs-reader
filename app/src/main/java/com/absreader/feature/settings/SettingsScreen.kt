@@ -105,6 +105,8 @@ class SettingsViewModel @Inject constructor(
     fun syncNow() = sync.syncNow()
     fun setTheme(theme: AppTheme) = viewModelScope.launch { settings.setAppTheme(theme) }
     fun setDynamicColor(enabled: Boolean) = viewModelScope.launch { settings.setDynamicColor(enabled) }
+    val einkMode = settings.einkMode.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), com.absreader.ui.theme.EInk.isEInkDevice)
+    fun setEInkMode(enabled: Boolean) = viewModelScope.launch { settings.setEInkMode(enabled) }
     fun switchTo(account: AccountEntity) = viewModelScope.launch { accounts.switchTo(account.id) }
 
     /** Returns true if no accounts remain. */
@@ -130,6 +132,7 @@ fun SettingsScreen(
     val accounts by viewModel.allAccounts.collectAsStateWithLifecycle()
     val theme by viewModel.appTheme.collectAsStateWithLifecycle()
     val dynamic by viewModel.dynamicColor.collectAsStateWithLifecycle()
+    val eink by viewModel.einkMode.collectAsStateWithLifecycle()
     var confirmLogout by remember { mutableStateOf(false) }
     var editHeaders by remember { mutableStateOf(false) }
     var confirmGoodreads by remember { mutableStateOf(false) }
@@ -207,9 +210,18 @@ fun SettingsScreen(
                 }
             }
             ListItem(
+                headlineContent = { Text("E-ink mode") },
+                supportingContent = {
+                    Text("For e-ink screens: black and white, no animations, and highlights drawn as shades and underlines.")
+                },
+                trailingContent = { Switch(checked = eink, onCheckedChange = viewModel::setEInkMode) },
+            )
+            ListItem(
                 headlineContent = { Text("Dynamic color") },
-                supportingContent = { Text("Use colors from your wallpaper (Android 12+).") },
-                trailingContent = { Switch(checked = dynamic, onCheckedChange = viewModel::setDynamicColor) },
+                supportingContent = {
+                    Text(if (eink) "Not used in e-ink mode." else "Use colors from your wallpaper (Android 12+).")
+                },
+                trailingContent = { Switch(checked = dynamic, onCheckedChange = viewModel::setDynamicColor, enabled = !eink) },
             )
             HorizontalDivider()
 

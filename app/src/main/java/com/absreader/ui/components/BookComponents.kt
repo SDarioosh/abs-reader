@@ -1,5 +1,9 @@
 package com.absreader.ui.components
 
+import coil3.request.crossfade
+import coil3.request.ImageRequest
+import coil3.compose.LocalPlatformContext
+import com.absreader.ui.theme.LocalEInk
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -26,7 +30,6 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -85,8 +88,12 @@ fun BookCover(url: String?, title: String, modifier: Modifier = Modifier) {
             )
         }
         if (url != null) {
+            // Covers fade in normally; on e-ink a fade is a series of slow, ghosting redraws.
+            val eink = LocalEInk.current
+            val context = LocalPlatformContext.current
+            val request = remember(url, eink) { ImageRequest.Builder(context).data(url).crossfade(!eink).build() }
             AsyncImage(
-                model = url,
+                model = request,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -252,7 +259,7 @@ fun BookGrid(
         if (loadingMore) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
+                    LoadingIndicator()
                 }
             }
         }
@@ -275,5 +282,5 @@ fun MessageState(message: String, modifier: Modifier = Modifier, actionLabel: St
 
 @Composable
 fun LoadingState(modifier: Modifier = Modifier) {
-    Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+    Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingIndicator() }
 }

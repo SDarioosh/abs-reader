@@ -1,5 +1,7 @@
 package com.absreader.feature.detail
 
+import com.absreader.ui.theme.einkCardBorder
+import com.absreader.ui.components.IndeterminateProgressBar
 import android.text.format.DateUtils
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,7 +18,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -56,7 +57,7 @@ fun TrackerSection(
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Text("Reading trackers", style = MaterialTheme.typography.titleMedium)
     trackers.forEach { t ->
-        Card(Modifier.fillMaxWidth()) {
+        Card(Modifier.fillMaxWidth(), border = einkCardBorder()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(t.id.displayName, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
@@ -135,7 +136,7 @@ private fun MatchDialog(
                     keyboardActions = KeyboardActions(onSearch = { run() }),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (loading) IndeterminateProgressBar(Modifier.fillMaxWidth())
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 LazyColumn(Modifier.heightIn(max = 360.dp)) {
                     items(results, key = { it.remoteId }) { book ->

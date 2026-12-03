@@ -1,5 +1,6 @@
 package com.absreader.reader
 
+import com.absreader.ui.theme.LocalEInk
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -145,13 +146,23 @@ fun ReaderSettingsSheet(settings: ReaderSettings, update: ((ReaderSettings) -> R
         }
 
         HorizontalDivider(Modifier.padding(vertical = 8.dp))
+        val eink = LocalEInk.current
         ListItem(
             headlineContent = { Text("Page turn animation") },
-            supportingContent = { Text("Pages curl like paper as you swipe. Turn off for e-ink screens.") },
-            trailingContent = {
-                Switch(checked = settings.pageTurnAnimation, onCheckedChange = { on -> update { it.copy(pageTurnAnimation = on) } })
+            supportingContent = {
+                Text(
+                    if (eink) "Off in e-ink mode: pages turn instantly."
+                    else "Pages curl like paper as you swipe. Turn off for e-ink screens.",
+                )
             },
-            modifier = Modifier.clickable { update { it.copy(pageTurnAnimation = !it.pageTurnAnimation) } },
+            trailingContent = {
+                Switch(
+                    checked = settings.pageTurnAnimation && !eink,
+                    onCheckedChange = { on -> update { it.copy(pageTurnAnimation = on) } },
+                    enabled = !eink,
+                )
+            },
+            modifier = Modifier.clickable(enabled = !eink) { update { it.copy(pageTurnAnimation = !it.pageTurnAnimation) } },
         )
         ToggleRow("Tap screen edges to turn pages", settings.tapEdgesTurnPages) { on -> update { it.copy(tapEdgesTurnPages = on) } }
         ToggleRow("Volume keys turn pages", settings.volumeKeysTurnPages) { on -> update { it.copy(volumeKeysTurnPages = on) } }

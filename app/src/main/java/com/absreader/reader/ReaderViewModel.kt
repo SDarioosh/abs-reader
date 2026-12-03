@@ -75,6 +75,9 @@ class ReaderViewModel @Inject constructor(
     val readerSettings: StateFlow<ReaderSettings> =
         settings.readerSettings.stateIn(viewModelScope, SharingStarted.Eagerly, ReaderSettings())
 
+    val einkMode: StateFlow<Boolean> =
+        settings.einkMode.stateIn(viewModelScope, SharingStarted.Eagerly, com.absreader.ui.theme.EInk.isEInkDevice)
+
     init {
         viewModelScope.launch { open() }
         viewModelScope.launch {
@@ -442,6 +445,24 @@ data class LookupState(val text: String, val result: com.absreader.lookup.Lookup
 object Annotations {
     val highlightColorNames = listOf("Yellow", "Green", "Blue", "Pink", "Purple")
     val highlightColors = listOf(0xFFFFE066.toInt(), 0xFF9BE08A.toInt(), 0xFF8EC5FF.toInt(), 0xFFFF9EC4.toInt(), 0xFFC7A3FF.toInt())
+
+    /** How a highlight is drawn in e-ink mode: a shade behind the text, an underline, or both. Null means none. */
+    data class EInkStyle(val shade: Int?, val underline: Int?)
+
+    /**
+     * The e-ink style for a highlight color. The five colors turn into similar grays on e-ink, so each
+     * gets a style that tells it apart instead; the saved color doesn't change.
+     */
+    fun einkStyle(color: Int?): EInkStyle = when (highlightColors.indexOf(color ?: highlightColors.first())) {
+        1 -> EInkStyle(shade = null, underline = EINK_BLACK)
+        2 -> EInkStyle(shade = EINK_BLACK, underline = EINK_BLACK)
+        3 -> EInkStyle(shade = null, underline = EINK_GRAY)
+        4 -> EInkStyle(shade = EINK_GRAY, underline = null)
+        else -> EInkStyle(shade = EINK_BLACK, underline = null)
+    }
+
+    const val EINK_BLACK = 0xFF000000.toInt()
+    const val EINK_GRAY = 0xFF808080.toInt()
 
     /** Same page: same resource and position, or very close progression when positions are missing. */
     fun samePage(annotation: AnnotationEntity, locator: Locator): Boolean {
