@@ -39,6 +39,15 @@ class SettingsRepository @Inject constructor(
         store.edit { it[stringPreferencesKey("library_$accountId")] = libraryId }
     }
 
+    /** The library the app opens to on launch; null means the last one browsed. */
+    fun defaultLibraryId(accountId: String): Flow<String?> =
+        store.data.map { it[stringPreferencesKey("default_library_$accountId")] }.distinctUntilChanged()
+
+    suspend fun setDefaultLibraryId(accountId: String, libraryId: String?) {
+        val key = stringPreferencesKey("default_library_$accountId")
+        store.edit { if (libraryId == null) it.remove(key) else it[key] = libraryId }
+    }
+
     val librarySort: Flow<Pair<AbsSort, Boolean>> = store.data.map { prefs ->
         val sort = prefs[LIBRARY_SORT]?.let { s -> AbsSort.entries.firstOrNull { it.name == s } } ?: AbsSort.Title
         sort to (prefs[LIBRARY_SORT_DESC] ?: false)

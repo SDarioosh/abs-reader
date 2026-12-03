@@ -3,6 +3,8 @@ package com.absreader.feature.settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -44,7 +46,11 @@ import com.absreader.data.prefs.AppTheme
 import com.absreader.data.prefs.SettingsRepository
 import com.absreader.sync.ProgressSyncScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -102,6 +108,27 @@ class SettingsViewModel @Inject constructor(
     val appTheme = settings.appTheme.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppTheme.System)
     val dynamicColor = settings.dynamicColor.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val defaultLibraryId = account.flatMapLatest { a -> a?.let { settings.defaultLibraryId(it.id) } ?: flowOf(null) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    private val _libraries = MutableStateFlow<List<com.absreader.sync.abs.AbsLibrary>?>(null)
+    /** The active server's book libraries; null until loaded or when the server can't be reached. */
+    val libraries = _libraries.asStateFlow()
+
+    fun loadLibraries() = viewModelScope.launch {
+        val loaded = runCatching {
+            val (_, client) = accounts.activeClient() ?: return@launch
+            client.libraries().filter { it.mediaType == "book" }
+        }.getOrNull()
+        _libraries.value = loaded
+    }
+
+    fun setDefaultLibrary(libraryId: String?) = viewModelScope.launch {
+        val a = account.value ?: return@launch
+        settings.setDefaultLibraryId(a.id, libraryId)
+    }
+
     fun syncNow() = sync.syncNow()
     fun setTheme(theme: AppTheme) = viewModelScope.launch { settings.setAppTheme(theme) }
     fun setDynamicColor(enabled: Boolean) = viewModelScope.launch { settings.setDynamicColor(enabled) }
@@ -136,6 +163,10 @@ fun SettingsScreen(
     var confirmLogout by remember { mutableStateOf(false) }
     var editHeaders by remember { mutableStateOf(false) }
     var confirmGoodreads by remember { mutableStateOf(false) }
+    var chooseLibrary by remember { mutableStateOf(false) }
+    val defaultLibraryId by viewModel.defaultLibraryId.collectAsStateWithLifecycle()
+    val libraries by viewModel.libraries.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(account?.id) { if (account != null) viewModel.loadLibraries() }
     val trackerRows by viewModel.trackerRows.collectAsStateWithLifecycle()
     val autoMatch by viewModel.autoMatch.collectAsStateWithLifecycle()
     val liveStatus by viewModel.liveStatus.collectAsStateWithLifecycle()
@@ -175,6 +206,23 @@ fun SettingsScreen(
                 },
                 modifier = Modifier.clickable { viewModel.syncNow() },
             )
+            account?.let {
+                ListItem(
+                    headlineContent = { Text("Default library") },
+                    supportingContent = {
+                        Text(
+                            when (val id = defaultLibraryId) {
+                                null -> "The library you browsed last"
+                                else -> libraries?.firstOrNull { it.id == id }?.name?.let { "Always opens $it" } ?: "A chosen library"
+                            },
+                        )
+                    },
+                    modifier = Modifier.clickable {
+                        viewModel.loadLibraries()
+                        chooseLibrary = true
+                    },
+                )
+            }
             account?.let { a ->
                 ListItem(
                     headlineContent = { Text("Connection settings") },
@@ -334,6 +382,28 @@ fun SettingsScreen(
         }
     }
 
+    if (chooseLibrary) {
+
+        DefaultLibraryDialog(
+
+            libraries = libraries,
+
+            selected = defaultLibraryId,
+
+            onSelect = { id ->
+
+                viewModel.setDefaultLibrary(id)
+
+                chooseLibrary = false
+
+            },
+
+            onDismiss = { chooseLibrary = false },
+
+        )
+
+    }
+
     if (confirmLogout) {
         val current = account
         AlertDialog(
@@ -359,4 +429,53 @@ private fun SectionHeader(text: String) {
         color = MaterialTheme.colorScheme.primary,
         modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
     )
+}
+
+@Composable
+private fun DefaultLibraryDialog(
+    libraries: List<com.absreader.sync.abs.AbsLibrary>?,
+    selected: String?,
+    onSelect: (String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Default library") },
+        text = {
+            Column {
+                Text(
+                    "The library the app opens to. You can still switch libraries from the Library tab.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
+                LibraryOption("Last used", selected == null) { onSelect(null) }
+                when {
+                    libraries == null -> Text(
+                        "Couldn't load your libraries. Check your connection and try again.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                    else -> libraries.forEach { library ->
+                        LibraryOption(library.name, library.id == selected) { onSelect(library.id) }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun LibraryOption(label: String, selected: Boolean, onClick: () -> Unit) {
+    androidx.compose.foundation.layout.Row(
+        Modifier
+            .fillMaxWidth()
+            .selectable(selected = selected, onClick = onClick, role = androidx.compose.ui.semantics.Role.RadioButton)
+            .padding(vertical = 4.dp),
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+    ) {
+        androidx.compose.material3.RadioButton(selected = selected, onClick = null)
+        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(start = 12.dp))
+    }
 }

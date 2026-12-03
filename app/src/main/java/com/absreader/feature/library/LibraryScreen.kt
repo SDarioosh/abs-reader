@@ -248,6 +248,11 @@ private fun LibraryPicker(state: LibraryUiState, onSelect: (String) -> Unit) {
             DropdownMenuItem(
                 text = { Text(library.name) },
                 leadingIcon = { if (library.id == state.libraryId) Icon(Icons.Filled.Check, null) },
+                trailingIcon = {
+                    if (library.id == state.defaultLibraryId) {
+                        Text("Default", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                },
                 onClick = {
                     open = false
                     onSelect(library.id)

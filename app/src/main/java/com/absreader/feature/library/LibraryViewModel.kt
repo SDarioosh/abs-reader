@@ -49,6 +49,8 @@ enum class LibraryMode { Books, Series, Authors }
 data class LibraryUiState(
     val libraries: List<AbsLibrary> = emptyList(),
     val libraryId: String? = null,
+    /** The library chosen in Settings to open on launch, if any. */
+    val defaultLibraryId: String? = null,
     val mode: LibraryMode = LibraryMode.Books,
     val sort: AbsSort = AbsSort.Title,
     val descending: Boolean = false,
@@ -64,6 +66,21 @@ data class LibraryUiState(
 ) {
     val canLoadMore: Boolean get() = query.isBlank() && items.size < total
 }
+
+/**
+ * Which library to show. A refresh keeps the one being browsed; on launch the app opens the
+ * library chosen in Settings, else the last one browsed, else the user's default on the server.
+ * Ids of libraries that no longer exist (or aren't book libraries) are skipped.
+ */
+internal fun pickLibrary(
+    libraries: List<AbsLibrary>,
+    current: String?,
+    pinned: String?,
+    lastUsed: String?,
+    serverDefault: String?,
+): String? = listOf(current, pinned, lastUsed, serverDefault)
+    .firstOrNull { id -> id != null && libraries.any { it.id == id } }
+    ?: libraries.firstOrNull()?.id
 
 internal fun AbsLibraryItem.toUiBook(
     client: AbsClient?,
@@ -138,7 +155,14 @@ class LibraryViewModel @Inject constructor(
             val (sort, desc) = settings.librarySort.first()
             _state.update { it.copy(sort = sort, descending = desc) }
         }
-        account.filterNotNull().map { it.id }.distinctUntilChanged().onEach { refresh() }.launchIn(viewModelScope)
+        account.filterNotNull().map { it.id }.distinctUntilChanged().onEach {
+            // Another account: its libraries are different, so start from its default.
+            _state.update { s -> s.copy(libraryId = null) }
+            refresh()
+        }.launchIn(viewModelScope)
+        account.filterNotNull().flatMapLatest { settings.defaultLibraryId(it.id) }
+            .onEach { id -> _state.update { it.copy(defaultLibraryId = id) } }
+            .launchIn(viewModelScope)
         queryFlow.drop(1).debounce(350).distinctUntilChanged().onEach { reload() }.launchIn(viewModelScope)
     }
 
@@ -151,10 +175,15 @@ class LibraryViewModel @Inject constructor(
             _state.update { it.copy(loading = true, error = null) }
             try {
                 val libraries = c.libraries().filter { it.mediaType == "book" }
-                val saved = settings.libraryId(a.id).first()
-                val libraryId = listOf(saved, a.defaultLibraryId).firstOrNull { id -> libraries.any { it.id == id } }
-                    ?: libraries.firstOrNull()?.id
-                _state.update { it.copy(libraries = libraries, libraryId = libraryId) }
+                val pinned = settings.defaultLibraryId(a.id).first()
+                val libraryId = pickLibrary(
+                    libraries,
+                    current = _state.value.libraryId,
+                    pinned = pinned,
+                    lastUsed = settings.libraryId(a.id).first(),
+                    serverDefault = a.defaultLibraryId,
+                )
+                _state.update { it.copy(libraries = libraries, libraryId = libraryId, defaultLibraryId = pinned) }
                 reload()
                 syncProgress(a, c)
             } catch (e: CancellationException) {
