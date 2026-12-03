@@ -1,5 +1,6 @@
 package com.absreader.feature.stats
 
+import com.absreader.ui.theme.einkCardBorder
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -143,7 +144,7 @@ fun StatsScreen(openBook: (String) -> Unit, modifier: Modifier = Modifier, viewM
 
 @Composable
 private fun StatCard(label: String, value: String, modifier: Modifier = Modifier) {
-    Card(modifier) {
+    Card(modifier, border = einkCardBorder()) {
         Column(Modifier.padding(12.dp)) {
             Text(value, style = MaterialTheme.typography.titleLarge)
             Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

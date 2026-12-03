@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.absreader.sync.abs.AbsSort
+import com.absreader.ui.theme.EInk
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -72,6 +73,15 @@ class SettingsRepository @Inject constructor(
         store.edit { it[DYNAMIC_COLOR] = enabled }
     }
 
+    /** E-ink mode. Until it's set, it's on for devices that look like e-ink readers. */
+    val einkMode: Flow<Boolean> = store.data.map { it[EINK_MODE] ?: EInk.isEInkDevice }.distinctUntilChanged()
+
+    suspend fun currentEInkMode(): Boolean = einkMode.first()
+
+    suspend fun setEInkMode(enabled: Boolean) {
+        store.edit { it[EINK_MODE] = enabled }
+    }
+
     private fun Preferences.readerSettings(): ReaderSettings =
         this[READER]?.let { runCatching { json.decodeFromString<ReaderSettings>(it) }.getOrNull() } ?: ReaderSettings()
 
@@ -82,5 +92,6 @@ class SettingsRepository @Inject constructor(
         val READER = stringPreferencesKey("reader_settings")
         val APP_THEME = stringPreferencesKey("app_theme")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
+        val EINK_MODE = booleanPreferencesKey("eink_mode")
     }
 }

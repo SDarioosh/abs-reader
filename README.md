@@ -34,7 +34,10 @@ Rendering is done by the [Readium Kotlin Toolkit](https://github.com/readium/kot
   alignment, hyphenation, table of contents, page slider, tap-edge and volume-key page turns,
   text width (standard, wide or full) and one or two columns, so text fills foldables and tablets
   in either orientation,
-  and a page-curl animation that follows your finger (can be turned off for e-ink screens).
+  and a page-curl animation that follows your finger.
+- E-ink mode (Settings > Appearance), on by default on Onyx Boox, MobiScribe, Bigme and other e-ink
+  readers: black-and-white colors, instant page turns, no toolbar slides, ripples, cover fades or
+  spinners, and highlights drawn as shades and underlines so the five colors stay distinct.
 - Highlights in five colors with notes, and bookmarks. Browse them from the contents sheet, share
   them as Markdown, or back them up and restore them as JSON. They're stored on the device only
   (Audiobookshelf has no API for ebook annotations) and survive signing out.

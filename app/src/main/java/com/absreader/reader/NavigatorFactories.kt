@@ -24,14 +24,26 @@ import org.readium.r2.shared.ExperimentalReadiumApi
 import org.readium.r2.shared.publication.Locator
 import org.readium.r2.shared.util.AbsoluteUrl
 
-fun ReaderSettings.toEpubPreferences(): EpubPreferences = EpubPreferences(
+/**
+ * Readium preferences for these settings. In [eink] mode the page is pure black on white (or white on
+ * black for the dark themes): sepia and the softened grays of the other themes look muddy on e-ink.
+ */
+fun ReaderSettings.toEpubPreferences(eink: Boolean = false): EpubPreferences = EpubPreferences(
     theme = when (theme) {
         ReaderTheme.Light -> Theme.LIGHT
-        ReaderTheme.Sepia -> Theme.SEPIA
+        ReaderTheme.Sepia -> if (eink) Theme.LIGHT else Theme.SEPIA
         ReaderTheme.Dark, ReaderTheme.Black -> Theme.DARK
     },
-    backgroundColor = if (theme == ReaderTheme.Black) Color(0xFF000000.toInt()) else null,
-    textColor = if (theme == ReaderTheme.Black) Color(0xFFCFCFCF.toInt()) else null,
+    backgroundColor = when {
+        eink -> Color(theme.pageColor(eink = true).toInt())
+        theme == ReaderTheme.Black -> Color(0xFF000000.toInt())
+        else -> null
+    },
+    textColor = when {
+        eink -> Color(if (theme.isDark) 0xFFFFFFFF.toInt() else 0xFF000000.toInt())
+        theme == ReaderTheme.Black -> Color(0xFFCFCFCF.toInt())
+        else -> null
+    },
     fontFamily = fontFamily?.let { FontFamily(it) },
     fontSize = fontSize,
     lineHeight = lineHeight.takeUnless { publisherStyles },
@@ -46,8 +58,15 @@ fun ReaderSettings.toEpubPreferences(): EpubPreferences = EpubPreferences(
     publisherStyles = publisherStyles,
 )
 
+val ReaderTheme.isDark: Boolean get() = this == ReaderTheme.Dark || this == ReaderTheme.Black
+
 /** Background color of the reader chrome so the overlay matches the page. */
-fun ReaderTheme.pageColor(): Long = when (this) {
+fun ReaderTheme.pageColor(eink: Boolean = false): Long = when {
+    eink -> if (isDark) 0xFF000000 else 0xFFFFFFFF
+    else -> pageColorOf(this)
+}
+
+private fun pageColorOf(theme: ReaderTheme): Long = when (theme) {
     ReaderTheme.Light -> 0xFFFFFFFF
     ReaderTheme.Sepia -> 0xFFFAF4E8
     ReaderTheme.Dark -> 0xFF121212
@@ -64,12 +83,13 @@ object NavigatorFactories {
         settings: ReaderSettings,
         selectionCallback: android.view.ActionMode.Callback? = null,
         initialLocator: Locator? = session.lastLocator,
+        eink: Boolean = false,
     ): FragmentFactory {
         val appContext = context.applicationContext
         return when (session.format) {
             BookFormat.Epub -> EpubNavigatorFactory(session.publication).createFragmentFactory(
                 initialLocator = initialLocator,
-                initialPreferences = settings.toEpubPreferences(),
+                initialPreferences = settings.toEpubPreferences(eink),
                 configuration = EpubNavigatorFragment.Configuration(
                     readiumCssRsProperties = settings.pageLayout.toRsProperties(),
                 ).apply {

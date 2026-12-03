@@ -1,5 +1,8 @@
 package com.absreader.reader
 
+import androidx.compose.ui.graphics.compositeOver
+import com.absreader.ui.theme.LocalEInk
+import com.absreader.ui.components.IndeterminateProgressBar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,7 +43,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -171,7 +173,7 @@ private fun AnnotationList(
                 verticalAlignment = Alignment.Top,
             ) {
                 if (a.type == AnnotationType.Highlight) {
-                    Box(Modifier.padding(top = 4.dp).width(4.dp).height(40.dp).background(Color(a.color ?: Annotations.highlightColors.first())))
+                    HighlightMark(a.color, Modifier.padding(top = 4.dp).width(4.dp).height(40.dp))
                     Spacer(Modifier.width(12.dp))
                 }
                 Column(Modifier.weight(1f)) {
@@ -220,11 +222,11 @@ fun AnnotationEditor(
         if (annotation.type == AnnotationType.Highlight) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Annotations.highlightColors.forEachIndexed { i, c ->
-                    Box(
-                        Modifier
+                    HighlightSwatch(
+                        c,
+                        selected = c == color,
+                        modifier = Modifier
                             .size(40.dp)
-                            .background(Color(c), CircleShape)
-                            .border(if (c == color) 3.dp else 0.dp, MaterialTheme.colorScheme.primary, CircleShape)
                             .selectable(selected = c == color, role = androidx.compose.ui.semantics.Role.RadioButton) { color = c }
                             .semantics { contentDescription = "${Annotations.highlightColorNames[i]} highlight" },
                     )
@@ -279,7 +281,7 @@ fun SearchSheet(
                 .padding(horizontal = 16.dp)
                 .focusRequester(focus),
         )
-        if (state.running) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
+        if (state.running) IndeterminateProgressBar(Modifier.fillMaxWidth().padding(top = 8.dp))
         val summary = when {
             state.error != null -> state.error
             state.query.isBlank() -> null
@@ -332,7 +334,7 @@ fun LookupSheet(state: LookupState, onWikipedia: (String) -> Unit, onOtherApp: (
     ) {
         Text(state.text, style = MaterialTheme.typography.headlineSmall)
         when (val r = state.result) {
-            null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+            null -> IndeterminateProgressBar(Modifier.fillMaxWidth())
             is LookupResult.Found -> {
                 r.entries.firstOrNull()?.phonetic?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                 r.entries.flatMap { it.meanings }.take(4).forEach { meaning ->
@@ -441,3 +443,40 @@ fun TtsSettingsSheet(
         )
     }
 }
+
+/**
+ * A highlight color to pick. In e-ink mode it shows how the highlight is drawn there instead:
+ * a gray disc for a shade, a bar for an underline.
+ */
+@Composable
+private fun HighlightSwatch(color: Int, selected: Boolean, modifier: Modifier) {
+    val outline = MaterialTheme.colorScheme.primary
+    if (!LocalEInk.current) {
+        Box(modifier.background(Color(color), CircleShape).border(if (selected) 3.dp else 0.dp, outline, CircleShape))
+        return
+    }
+    val style = Annotations.einkStyle(color)
+    Box(
+        modifier
+            .background(style.shade?.let(::einkShadePreview) ?: Color.White, CircleShape)
+            .border(if (selected) 3.dp else 1.dp, outline, CircleShape),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        style.underline?.let { Box(Modifier.padding(bottom = 10.dp).width(20.dp).height(3.dp).background(Color(it))) }
+    }
+}
+
+/** The bar beside a highlight in the notes list: its color, or in e-ink mode its shade or underline color. */
+@Composable
+private fun HighlightMark(color: Int?, modifier: Modifier) {
+    val fill = if (LocalEInk.current) {
+        val style = Annotations.einkStyle(color)
+        style.underline?.let { Color(it) } ?: einkShadePreview(style.shade ?: Annotations.EINK_BLACK)
+    } else {
+        Color(color ?: Annotations.highlightColors.first())
+    }
+    Box(modifier.background(fill))
+}
+
+/** Readium draws a shade at partial opacity behind the text, so show it lighter than its tint. */
+private fun einkShadePreview(tint: Int): Color = Color(tint).copy(alpha = 0.35f).compositeOver(Color.White)

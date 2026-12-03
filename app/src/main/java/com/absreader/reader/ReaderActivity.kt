@@ -1,5 +1,7 @@
 package com.absreader.reader
 
+import androidx.compose.runtime.collectAsState
+import kotlinx.coroutines.flow.combine
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -110,9 +112,11 @@ class ReaderActivity : AppCompatActivity() {
         val itemId = intent.getStringExtra(EXTRA_ITEM_ID)
         val existing = itemId?.let { deps.sessions().findByItem(it) }
         if (existing != null && savedInstanceState != null) {
-            val settings = kotlinx.coroutines.runBlocking { deps.settings().currentReaderSettings() }
+            val (settings, eink) = kotlinx.coroutines.runBlocking {
+                deps.settings().currentReaderSettings() to deps.settings().currentEInkMode()
+            }
             supportFragmentManager.fragmentFactory =
-                NavigatorFactories.fragmentFactory(this, existing, settings, selectionMenu)
+                NavigatorFactories.fragmentFactory(this, existing, settings, selectionMenu, eink = eink)
             navigatorLayout = settings.pageLayout
             super.onCreate(savedInstanceState)
         } else {
@@ -131,7 +135,8 @@ class ReaderActivity : AppCompatActivity() {
         val overlay = ComposeView(this).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
-                AbsReaderTheme {
+                val eink by viewModel.einkMode.collectAsState()
+                AbsReaderTheme(eink = eink) {
                     ReaderOverlay(
                         viewModel = viewModel,
                         chromeVisible = chromeVisible,
@@ -158,7 +163,9 @@ class ReaderActivity : AppCompatActivity() {
         }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                viewModel.readerSettings.collectLatest(::applySettings)
+                // E-ink mode changes the page colors, so it re-applies the settings too.
+                combine(viewModel.readerSettings, viewModel.einkMode) { settings, _ -> settings }
+                    .collectLatest(::applySettings)
             }
         }
     }
@@ -184,7 +191,9 @@ class ReaderActivity : AppCompatActivity() {
 
     private fun addNavigator(session: ReaderSession, settings: ReaderSettings, at: Locator?) {
         supportFragmentManager.fragmentFactory =
-            NavigatorFactories.fragmentFactory(this, session, settings, selectionMenu, initialLocator = at)
+            NavigatorFactories.fragmentFactory(
+                this, session, settings, selectionMenu, initialLocator = at, eink = viewModel.einkMode.value,
+            )
         supportFragmentManager.commitNow {
             add(R.id.reader_container, NavigatorFactories.fragmentClass(session.format), Bundle(), NavigatorFactories.TAG)
         }
@@ -213,8 +222,9 @@ class ReaderActivity : AppCompatActivity() {
             goTo(locator)
             setChrome(false)
             lifecycleScope.launch {
+                val tint = if (viewModel.einkMode.value) Annotations.EINK_BLACK else SEARCH_TINT
                 (navigator as? DecorableNavigator)?.applyDecorations(
-                    listOf(Decoration("search", locator, Decoration.Style.Underline(tint = SEARCH_TINT))), GROUP_SEARCH,
+                    listOf(Decoration("search", locator, Decoration.Style.Underline(tint = tint))), GROUP_SEARCH,
                 )
             }
         }
@@ -282,17 +292,18 @@ class ReaderActivity : AppCompatActivity() {
         val decorable = nav as? DecorableNavigator ?: return
         decorable.addDecorationListener(GROUP_HIGHLIGHTS, object : DecorableNavigator.Listener {
             override fun onDecorationActivated(event: DecorableNavigator.OnActivatedEvent): Boolean {
-                viewModel.editAnnotation(event.decoration.id.toLongOrNull())
+                // E-ink highlights can be two decorations, "<id>" and "<id>-underline".
+                viewModel.editAnnotation(event.decoration.id.substringBefore('-').toLongOrNull())
                 return true
             }
         })
         scope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                viewModel.annotations.collectLatest { list ->
-                    val decorations = list.filter { it.type == AnnotationType.Highlight }.mapNotNull { a ->
+                combine(viewModel.annotations, viewModel.einkMode, ::Pair).collectLatest { (list, eink) ->
+                    val decorations = list.filter { it.type == AnnotationType.Highlight }.flatMap { a ->
                         val locator = runCatching { Locator.fromJSON(JSONObject(a.locatorJson)) }.getOrNull()
-                            ?: return@mapNotNull null
-                        Decoration(a.id.toString(), locator, Decoration.Style.Highlight(tint = a.color ?: Annotations.highlightColors.first()))
+                            ?: return@flatMap emptyList<Decoration>()
+                        highlightDecorations(a.id.toString(), locator, a.color, eink)
                     }
                     decorable.applyDecorations(decorations, GROUP_HIGHLIGHTS)
                 }
@@ -308,8 +319,9 @@ class ReaderActivity : AppCompatActivity() {
                         if (locator == null) {
                             decorable.applyDecorations(emptyList(), GROUP_TTS)
                         } else {
+                            val tint = if (viewModel.einkMode.value) Annotations.EINK_GRAY else TTS_TINT
                             decorable.applyDecorations(
-                                listOf(Decoration("tts", locator, Decoration.Style.Highlight(tint = TTS_TINT))), GROUP_TTS,
+                                listOf(Decoration("tts", locator, Decoration.Style.Highlight(tint = tint))), GROUP_TTS,
                             )
                             if (!chromeVisible && viewModel.tts.state.value.follow) {
                                 lastTtsMoveAt = android.os.SystemClock.elapsedRealtime()
@@ -319,6 +331,23 @@ class ReaderActivity : AppCompatActivity() {
                     }
             }
         }
+    }
+
+    /**
+     * How a highlight is drawn: in its color, or in e-ink mode as a shade, an underline or both,
+     * since the colors turn into similar grays there.
+     */
+    private fun highlightDecorations(id: String, locator: Locator, color: Int?, eink: Boolean): List<Decoration> {
+        if (!eink) {
+            return listOf(Decoration(id, locator, Decoration.Style.Highlight(tint = color ?: Annotations.highlightColors.first())))
+        }
+        val style = Annotations.einkStyle(color)
+        return listOfNotNull(
+            style.shade?.let { Decoration(id, locator, Decoration.Style.Highlight(tint = it)) },
+            style.underline?.let {
+                Decoration(if (style.shade == null) id else "$id-underline", locator, Decoration.Style.Underline(tint = it))
+            },
+        )
     }
 
     /** When read-aloud last turned the page, to tell its moves from the user's. */
@@ -386,7 +415,7 @@ class ReaderActivity : AppCompatActivity() {
 
     /**
      * Turns the page for a tap or key press: with a page curl where the navigator supports one, a slide
-     * otherwise, or instantly when page turn animation is off (as e-ink screens need).
+     * otherwise, or instantly when page turn animation is off or e-ink mode is on (as e-ink screens need).
      */
     private fun turnPage(forward: Boolean) {
         val nav = navigator as? OverflowableNavigator ?: return
@@ -395,7 +424,7 @@ class ReaderActivity : AppCompatActivity() {
             return
         }
         onUserNavigated()
-        val animated = viewModel.readerSettings.value.pageTurnAnimation
+        val animated = viewModel.readerSettings.value.pageTurnAnimation && !viewModel.einkMode.value
         if (forward) nav.goForward(animated) else nav.goBackward(animated)
     }
 
@@ -404,7 +433,7 @@ class ReaderActivity : AppCompatActivity() {
 
         @OptIn(ExperimentalReadiumApi::class)
         override fun curlEnabled(): Boolean {
-            if (!viewModel.readerSettings.value.pageTurnAnimation || chromeVisible) return false
+            if (!viewModel.readerSettings.value.pageTurnAnimation || viewModel.einkMode.value || chromeVisible) return false
             // PDFs scroll; reflowable and image books turn pages sideways.
             val nav = navigator as? OverflowableNavigator ?: return false
             if (nav !is EpubNavigatorFragment && nav !is ImageNavigatorFragment) return false
@@ -441,8 +470,9 @@ class ReaderActivity : AppCompatActivity() {
             rebuildNavigator(session, settings) // applies the rest of the settings once attached
             return
         }
-        pageCurl.paperColor = settings.theme.pageColor().toInt()
-        (navigator as? EpubNavigatorFragment)?.submitPreferences(settings.toEpubPreferences())
+        val eink = viewModel.einkMode.value
+        pageCurl.paperColor = settings.theme.pageColor(eink).toInt()
+        (navigator as? EpubNavigatorFragment)?.submitPreferences(settings.toEpubPreferences(eink))
         if (settings.keepScreenOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         updateSystemBars(settings)

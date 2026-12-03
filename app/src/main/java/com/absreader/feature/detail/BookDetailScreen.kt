@@ -1,12 +1,12 @@
 package com.absreader.feature.detail
 
+import com.absreader.ui.components.LoadingIndicator
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -16,7 +16,6 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -392,7 +391,7 @@ private fun ReadButtons(state: BookDetailState, viewModel: BookDetailViewModel) 
             is DownloadState.Running, DownloadState.Queued -> {
                 val percent = (d as? DownloadState.Running)?.percent ?: -1
                 Button(onClick = {}, enabled = false) {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    LoadingIndicator(small = 18.dp)
                     Text(if (percent >= 0) "  Downloading $percent%" else "  Downloading…")
                 }
                 OutlinedButton(onClick = viewModel::cancelDownload) { Text("Cancel") }

@@ -1,5 +1,10 @@
 package com.absreader.reader
 
+import com.absreader.ui.theme.LocalEInk
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.EnterTransition
+import com.absreader.ui.components.LoadingIndicator
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -26,7 +31,6 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -90,12 +94,14 @@ fun ReaderOverlay(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val settings by viewModel.readerSettings.collectAsStateWithLifecycle()
+    // On e-ink, the toolbars appear and page buttons turn at once: each animation frame is a slow, ghosting redraw.
+    val eink = LocalEInk.current
 
     when (val s = state) {
         ReaderState.Loading -> Box(
             Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface),
             contentAlignment = Alignment.Center,
-        ) { CircularProgressIndicator() }
+        ) { LoadingIndicator() }
         is ReaderState.Error -> Surface(Modifier.fillMaxSize()) {
             Column(
                 Modifier.padding(32.dp),
@@ -143,42 +149,46 @@ fun ReaderOverlay(
             Box(Modifier.fillMaxSize()) {
                 AnimatedVisibility(
                     visible = chromeVisible,
-                    enter = slideInVertically { -it } + fadeIn(),
-                    exit = slideOutVertically { -it } + fadeOut(),
+                    enter = if (eink) EnterTransition.None else slideInVertically { -it } + fadeIn(),
+                    exit = if (eink) ExitTransition.None else slideOutVertically { -it } + fadeOut(),
                     modifier = Modifier.align(Alignment.TopCenter),
                 ) {
-                    TopAppBar(
-                        title = {
-                            Column {
-                                Text(session.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                locator?.let(session::chapterTitle)?.let {
-                                    Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Column {
+                        TopAppBar(
+                            title = {
+                                Column {
+                                    Text(session.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    locator?.let(session::chapterTitle)?.let {
+                                        Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
-                            }
-                        },
-                        navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Close book") } },
-                        actions = {
-                            if (isEpub) IconButton(onClick = { viewModel.openSearch() }) { Icon(Icons.Filled.Search, "Search in book") }
-                            IconButton(onClick = { locator?.let(viewModel::toggleBookmark) }) {
-                                Icon(
-                                    if (bookmarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
-                                    if (bookmarked) "Remove bookmark" else "Bookmark this page",
-                                )
-                            }
-                            IconButton(onClick = { showContents = true }) { Icon(Icons.AutoMirrored.Filled.List, "Contents and notes") }
-                            if (isEpub) IconButton(onClick = { showSettings = true }) { Icon(Icons.Filled.TextFields, "Reading settings") }
-                            IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
-                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                DropdownMenuItem(text = { Text("Mark as finished") }, onClick = {
-                                    menu = false; viewModel.setFinished(true); onHideChrome()
-                                })
-                                DropdownMenuItem(text = { Text("Share notes (Markdown)") }, onClick = { menu = false; actions.shareMarkdown() })
-                                DropdownMenuItem(text = { Text("Back up notes (JSON)") }, onClick = { menu = false; actions.backupJson() })
-                                DropdownMenuItem(text = { Text("Restore notes from backup") }, onClick = { menu = false; actions.restoreJson() })
-                            }
-                        },
-                        colors = TopAppBarDefaults.topAppBarColors(containerColor = chromeColor),
-                    )
+                            },
+                            navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Close book") } },
+                            actions = {
+                                if (isEpub) IconButton(onClick = { viewModel.openSearch() }) { Icon(Icons.Filled.Search, "Search in book") }
+                                IconButton(onClick = { locator?.let(viewModel::toggleBookmark) }) {
+                                    Icon(
+                                        if (bookmarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                                        if (bookmarked) "Remove bookmark" else "Bookmark this page",
+                                    )
+                                }
+                                IconButton(onClick = { showContents = true }) { Icon(Icons.AutoMirrored.Filled.List, "Contents and notes") }
+                                if (isEpub) IconButton(onClick = { showSettings = true }) { Icon(Icons.Filled.TextFields, "Reading settings") }
+                                IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
+                                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                    DropdownMenuItem(text = { Text("Mark as finished") }, onClick = {
+                                        menu = false; viewModel.setFinished(true); onHideChrome()
+                                    })
+                                    DropdownMenuItem(text = { Text("Share notes (Markdown)") }, onClick = { menu = false; actions.shareMarkdown() })
+                                    DropdownMenuItem(text = { Text("Back up notes (JSON)") }, onClick = { menu = false; actions.backupJson() })
+                                    DropdownMenuItem(text = { Text("Restore notes from backup") }, onClick = { menu = false; actions.restoreJson() })
+                                }
+                            },
+                            colors = TopAppBarDefaults.topAppBarColors(containerColor = chromeColor),
+                        )
+                        // On e-ink the bar is the page's white, so a line marks where it ends.
+                        if (eink) HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                    }
                 }
 
                 Column(Modifier.align(Alignment.BottomCenter)) {
@@ -187,19 +197,22 @@ fun ReaderOverlay(
                     }
                     AnimatedVisibility(
                         visible = chromeVisible,
-                        enter = slideInVertically { it } + fadeIn(),
-                        exit = slideOutVertically { it } + fadeOut(),
+                        enter = if (eink) EnterTransition.None else slideInVertically { it } + fadeIn(),
+                        exit = if (eink) ExitTransition.None else slideOutVertically { it } + fadeOut(),
                     ) {
-                        BottomBar(
-                            session, locator, onGo,
-                            onPrevious = { (navigator as? org.readium.r2.navigator.OverflowableNavigator)?.goBackward(animated = true) },
-                            onNext = { (navigator as? org.readium.r2.navigator.OverflowableNavigator)?.goForward(animated = true) },
-                            showListen = isEpub && !ttsHere,
-                            onListen = { actions.startTts(); onHideChrome() },
-                            modifier = Modifier.background(chromeColor),
-                        )
+                        Column {
+                            if (eink) HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            BottomBar(
+                                session, locator, onGo,
+                                onPrevious = { (navigator as? org.readium.r2.navigator.OverflowableNavigator)?.goBackward(animated = !eink) },
+                                onNext = { (navigator as? org.readium.r2.navigator.OverflowableNavigator)?.goForward(animated = !eink) },
+                                showListen = isEpub && !ttsHere,
+                                onListen = { actions.startTts(); onHideChrome() },
+                                modifier = Modifier.background(chromeColor),
+                            )
+                        }
                     }
-                    if (!chromeVisible && !ttsHere) ProgressFooter(session, locator, settings.theme)
+                    if (!chromeVisible && !ttsHere) ProgressFooter(session, locator, settings.theme, eink)
                 }
 
                 SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp))
@@ -325,7 +338,7 @@ private fun BottomBar(
 
 /** Small always-on footer while reading: chapter progress and overall percentage. */
 @Composable
-private fun ProgressFooter(session: ReaderSession, locator: Locator?, theme: ReaderTheme) {
+private fun ProgressFooter(session: ReaderSession, locator: Locator?, theme: ReaderTheme, eink: Boolean) {
     val total = locator?.locations?.totalProgression ?: return
     val position = locator.locations.position
     val inChapter = session.positions.filter { it.href == locator.href }
@@ -338,7 +351,12 @@ private fun ProgressFooter(session: ReaderSession, locator: Locator?, theme: Rea
             .padding(horizontal = 20.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        val color = if (dark) Color(0xFF8A8A8A) else Color(0xFF707070)
+        // Soft grays fade to nothing on e-ink; use full contrast there.
+        val color = when {
+            eink -> if (dark) Color.White else Color.Black
+            dark -> Color(0xFF8A8A8A)
+            else -> Color(0xFF707070)
+        }
         Text(
             when (left) {
                 null -> ""
