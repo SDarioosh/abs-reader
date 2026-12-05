@@ -54,11 +54,6 @@
             </intent-filter>
         </activity>
 
-        <activity
-            android:name=".trackers.goodreads.GoodreadsLoginActivity"
-            android:exported="false"
-            android:label="Sign in to Goodreads" />
-
         <receiver
             android:name=".widget.ContinueReadingWidgetReceiver"
             android:exported="true"

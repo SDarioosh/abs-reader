@@ -1,6 +1,7 @@
 package com.absreader.trackers.hardcover
 
 import com.absreader.di.AppModule
+import com.absreader.trackers.OAuthTokens
 import com.absreader.trackers.PushResult
 import com.absreader.trackers.ReadingStatus
 import com.absreader.trackers.Tracker
@@ -56,7 +57,9 @@ class HardcoverTracker @Inject constructor(
     private val credentials: TrackerCredentials,
 ) : Tracker {
     override val id = TrackerId.Hardcover
-    override val available: Boolean get() = auth.available
+    /** A personal API token works in every build; OAuth sign-in also needs a client id. */
+    override val available: Boolean get() = true
+    val oauthAvailable: Boolean get() = auth.available
 
     override suspend fun isConnected() = credentials.hardcover() != null
 
@@ -68,6 +71,26 @@ class HardcoverTracker @Inject constructor(
         credentials.setHardcover(tokens)
         // Best effort: if this fails, push() looks the user up later.
         runCatching { userId() }
+    }
+
+    /**
+     * Connects with a personal API token from Hardcover's settings, checking it by looking up who
+     * it belongs to. Nothing stays saved if Hardcover doesn't accept it.
+     */
+    suspend fun connectWithToken(raw: String) {
+        val token = HardcoverAuth.cleanApiToken(raw)
+        if (token.isEmpty()) throw TrackerException.Failed("Paste your Hardcover API token.")
+        credentials.setHardcover(OAuthTokens(token, refreshToken = null, expiresAt = Long.MAX_VALUE, apiToken = true))
+        try {
+            userId()
+        } catch (e: Exception) {
+            credentials.setHardcover(null)
+            throw when (e) {
+                is TrackerException.NotConnected, is TrackerException.Failed ->
+                    TrackerException.Failed("Hardcover didn't accept that token. Copy it again from your Hardcover account settings.")
+                else -> e
+            }
+        }
     }
 
     override suspend fun disconnect() = auth.signOut()

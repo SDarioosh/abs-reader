@@ -11,6 +11,7 @@ import coil3.request.crossfade
 import com.absreader.data.AccountRepository
 import com.absreader.sync.ProgressSyncScheduler
 import dagger.hilt.android.HiltAndroidApp
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @HiltAndroidApp
@@ -19,6 +20,8 @@ class AbsReaderApp : Application(), Configuration.Provider, SingletonImageLoader
     @Inject lateinit var accounts: AccountRepository
     @Inject lateinit var syncScheduler: ProgressSyncScheduler
     @Inject lateinit var liveSync: com.absreader.sync.LiveSyncManager
+    @Inject lateinit var trackers: com.absreader.trackers.TrackerRepository
+    @Inject @com.absreader.di.ApplicationScope lateinit var appScope: kotlinx.coroutines.CoroutineScope
 
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder().setWorkerFactory(workerFactory).build()
@@ -27,6 +30,7 @@ class AbsReaderApp : Application(), Configuration.Provider, SingletonImageLoader
         super.onCreate()
         syncScheduler.schedulePeriodic()
         liveSync.start()
+        appScope.launch { runCatching { trackers.removeRetiredTrackers() } }
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader {
