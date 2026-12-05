@@ -25,14 +25,13 @@ data class OAuthTokens(
     val expiresAt: Long,
     val userId: Int? = null,
     val username: String? = null,
+    /** A personal API token pasted from Hardcover's settings, rather than an OAuth sign-in. */
+    val apiToken: Boolean = false,
 )
 
 /** An OAuth sign-in waiting for the browser to come back. */
 @Serializable
 data class PendingOAuth(val state: String, val verifier: String, val startedAt: Long)
-
-@Serializable
-data class GoodreadsSession(val userId: String, val name: String? = null)
 
 /** Tracker secrets, encrypted with the Keystore key, plus the per-tracker options. */
 @Singleton
@@ -51,9 +50,10 @@ class TrackerCredentials @Inject constructor(
 
     suspend fun setPendingOAuth(pending: PendingOAuth?) = write(PENDING, pending)
 
-    suspend fun goodreads(): GoodreadsSession? = read(GOODREADS)
-
-    suspend fun setGoodreads(session: GoodreadsSession?) = write(GOODREADS, session)
+    /** Drops what the retired Goodreads tracker stored. */
+    suspend fun removeGoodreads() {
+        store.edit { it.remove(GOODREADS) }
+    }
 
     /** Emits whenever any tracker connects or disconnects. */
     val changes: Flow<Unit> = store.data.map { }
@@ -91,6 +91,7 @@ class TrackerCredentials @Inject constructor(
 
     private companion object {
         val HARDCOVER = stringPreferencesKey("hardcover")
+        /** Retired tracker; only kept to remove its stored session. */
         val GOODREADS = stringPreferencesKey("goodreads")
         val PENDING = stringPreferencesKey("pending_oauth")
         val AUTO_MATCH = booleanPreferencesKey("auto_match")

@@ -121,7 +121,6 @@ class Screenshots {
                         "a", "i", "Hardcover", "1", title = "The Left Hand of Darkness", author = "Ursula K. Le Guin", pages = 304,
                         lastSyncedAt = System.currentTimeMillis() - 120_000, lastPushedProgress = 0.42,
                     )),
-                    TrackerUi(TrackerId.Goodreads, null),
                 ),
                 defaultQuery = "", search = { _, _ -> Result.success(emptyList()) },
                 onLink = { _, _ -> }, onUnlink = {}, onToggle = { _, _ -> }, onSync = {},

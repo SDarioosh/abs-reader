@@ -4,7 +4,6 @@ import com.absreader.data.db.BookDao
 import com.absreader.data.db.ProgressDao
 import com.absreader.data.db.TrackerLinkDao
 import com.absreader.data.db.TrackerLinkEntity
-import com.absreader.trackers.goodreads.GoodreadsTracker
 import com.absreader.trackers.hardcover.HardcoverTracker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -23,13 +22,18 @@ class TrackerRepository internal constructor(
 ) {
     @Inject constructor(
         hardcover: HardcoverTracker,
-        goodreads: GoodreadsTracker,
         links: TrackerLinkDao,
         books: BookDao,
         progress: ProgressDao,
         credentials: TrackerCredentials,
         scheduler: TrackerSyncScheduler,
-    ) : this(listOf(hardcover, goodreads), links, books, progress, credentials, scheduler)
+    ) : this(listOf(hardcover), links, books, progress, credentials, scheduler)
+
+    /** Removes links and the stored session left over from the retired Goodreads tracker. */
+    suspend fun removeRetiredTrackers() {
+        links.deleteAllFor("Goodreads")
+        credentials.removeGoodreads()
+    }
 
     fun tracker(id: TrackerId): Tracker = all.first { it.id == id }
 
@@ -113,7 +117,7 @@ class TrackerRepository internal constructor(
             val p = progress.get(link.accountId, link.itemId) ?: continue
             val status = TrackerMatcher.statusFor(p.progress, p.isFinished) ?: continue
             if (!force && !TrackerMatcher.needsPush(status, p.progress, link.lastPushedStatus, link.lastPushedProgress)) continue
-            val tracker = tracker(TrackerId.valueOf(link.tracker))
+            val tracker = all.firstOrNull { it.id.name == link.tracker } ?: continue
             try {
                 val result = tracker.push(
                     TrackerBook(link.remoteBookId, link.title, link.author, link.coverUrl, link.pages, link.editionId),

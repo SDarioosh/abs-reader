@@ -1,6 +1,6 @@
 package com.absreader.trackers
 
-enum class TrackerId(val displayName: String) { Hardcover("Hardcover"), Goodreads("Goodreads") }
+enum class TrackerId(val displayName: String) { Hardcover("Hardcover") }
 
 /** A book on a tracker, as shown when matching. */
 data class TrackerBook(
