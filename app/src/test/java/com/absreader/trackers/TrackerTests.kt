@@ -93,10 +93,24 @@ class HardcoverParsingTest {
         )
     }
 
-    @Test fun `pasted api tokens lose the Bearer prefix and whitespace`() {
+    @Test fun `pasted api tokens lose the Bearer prefix and quotes and whitespace`() {
         assertEquals("abc.def", HardcoverAuth.cleanApiToken("  Bearer abc.def\n"))
         assertEquals("abc.def", HardcoverAuth.cleanApiToken("abc.def"))
+        assertEquals("abc.def", HardcoverAuth.cleanApiToken("bearer\tabc.\ndef"))
+        assertEquals("abc.def", HardcoverAuth.cleanApiToken("Authorization: Bearer abc.def"))
+        assertEquals("abc.def", HardcoverAuth.cleanApiToken("\"Bearer abc.def\""))
         assertEquals("", HardcoverAuth.cleanApiToken(" Bearer "))
+        assertEquals("", HardcoverAuth.cleanApiToken("  "))
+        // Only a separate "Bearer" word is a prefix.
+        assertEquals("BearerXYZ", HardcoverAuth.cleanApiToken("BearerXYZ"))
+    }
+
+    @Test fun `token errors are told apart from other GraphQL errors`() {
+        fun body(s: String) = json.parseToJsonElement(s).jsonObject
+        assertTrue(HardcoverParsing.isTokenError(body("""{"errors":[{"message":"Could not verify JWT: JWTExpired","extensions":{"code":"invalid-jwt"}}]}""")))
+        assertTrue(HardcoverParsing.isTokenError(body("""{"errors":[{"message":"Malformed Authorization header","extensions":{"code":"invalid-headers"}}]}""")))
+        assertFalse(HardcoverParsing.isTokenError(body("""{"errors":[{"message":"field 'x' not found","extensions":{"code":"validation-failed"}}]}""")))
+        assertFalse(HardcoverParsing.isTokenError(body("""{"data":{}}""")))
     }
 
     @Test fun `random verifiers are long enough and differ`() {

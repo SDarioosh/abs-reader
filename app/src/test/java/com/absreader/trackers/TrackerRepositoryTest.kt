@@ -143,4 +143,109 @@ class TrackerRepositoryTest {
         val error = runCatching { tracker.push(TrackerBook("100", "Book", pages = 300), ReadingStatus.Reading, 0.5, PushResult()) }.exceptionOrNull()
         assertTrue("got $error", error is TrackerException.Network)
     }
+
+    private fun hardcoverHttp(handler: (token: String?, body: String) -> Pair<HttpStatusCode, String>) =
+        HttpClient(MockEngine { request ->
+            val token = request.headers[HttpHeaders.Authorization]?.removePrefix("Bearer ")
+            val (status, data) = handler(token, (request.body as? TextContent)?.text.orEmpty())
+            respond(data, status, headersOf(HttpHeaders.ContentType, "application/json"))
+        }) {
+            install(ContentNegotiation) { json(json) }
+            expectSuccess = false
+        }
+
+    @Test fun `api token is checked and saved with the account`() = runTest {
+        val http = hardcoverHttp { token, body ->
+            if (token == "good" && "me {" in body) HttpStatusCode.OK to """{"data":{"me":[{"id":7,"username":"reader"}]}}"""
+            else HttpStatusCode.Unauthorized to "{}"
+        }
+        val tracker = HardcoverTracker(http, json, HardcoverAuth(http, credentials), credentials)
+        tracker.connectWithToken("  Bearer good\n")
+        val saved = credentials.hardcover()
+        assertEquals("good", saved?.accessToken)
+        assertEquals(7, saved?.userId)
+        assertTrue(saved!!.apiToken)
+        assertEquals("@reader", tracker.accountName())
+    }
+
+    @Test fun `a rejected api token keeps the working connection`() = runTest {
+        val existing = OAuthTokens("old", "refresh", expiresAt = Long.MAX_VALUE, userId = 7, username = "me")
+        credentials.setHardcover(existing)
+        val http = hardcoverHttp { _, _ -> HttpStatusCode.Unauthorized to "{}" }
+        val tracker = HardcoverTracker(http, json, HardcoverAuth(http, credentials), credentials)
+        val error = runCatching { tracker.connectWithToken("bad") }.exceptionOrNull()
+        assertTrue("got $error", error is TrackerException.Failed)
+        assertEquals(existing, credentials.hardcover())
+    }
+
+    @Test fun `an invalid-jwt answer with HTTP 200 counts as a rejected token`() = runTest {
+        val http = hardcoverHttp { _, _ ->
+            HttpStatusCode.OK to """{"errors":[{"message":"Could not verify JWT: JWTExpired","extensions":{"code":"invalid-jwt"}}]}"""
+        }
+        val tracker = HardcoverTracker(http, json, HardcoverAuth(http, credentials), credentials)
+        val error = runCatching { tracker.connectWithToken("expired") }.exceptionOrNull()
+        assertTrue("got $error", error is TrackerException.Failed && "didn't accept" in error.message.orEmpty())
+        assertEquals(null, credentials.hardcover())
+    }
+
+    @Test fun `network trouble while checking a token says so`() = runTest {
+        val http = HttpClient(MockEngine { throw java.io.IOException("offline") }) { expectSuccess = false }
+        val tracker = HardcoverTracker(http, json, HardcoverAuth(http, credentials), credentials)
+        val error = runCatching { tracker.connectWithToken("good") }.exceptionOrNull()
+        assertTrue("got $error", error is TrackerException.Network)
+        assertEquals(null, credentials.hardcover())
+    }
+
+    @Test fun `a revoked api token disconnects so Settings offers Connect`() = runTest {
+        credentials.setHardcover(OAuthTokens("revoked", null, expiresAt = Long.MAX_VALUE, userId = 7, apiToken = true))
+        val http = hardcoverHttp { _, _ -> HttpStatusCode.Unauthorized to "{}" }
+        val tracker = HardcoverTracker(http, json, HardcoverAuth(http, credentials), credentials)
+        val error = runCatching { tracker.push(TrackerBook("100", "Book", pages = 300), ReadingStatus.Reading, 0.5, PushResult()) }.exceptionOrNull()
+        assertTrue("got $error", error is TrackerException.NotConnected)
+        assertEquals(null, credentials.hardcover())
+        assertTrue(!tracker.isConnected())
+    }
+
+    @Test fun `a token replaced meanwhile is used instead of refreshing or clearing`() = runTest {
+        var tokenCalls = 0
+        val http = HttpClient(MockEngine { tokenCalls++; respond("{}", HttpStatusCode.BadRequest) }) { expectSuccess = false }
+        val auth = HardcoverAuth(http, credentials)
+        // Another request already refreshed (or the user reconnected) after "stale" was rejected.
+        credentials.setHardcover(OAuthTokens("fresh", "refresh2", expiresAt = Long.MAX_VALUE, userId = 7))
+        assertEquals("fresh", auth.accessToken(rejected = "stale"))
+        assertEquals(0, tokenCalls)
+        credentials.setHardcover(OAuthTokens("pasted", null, expiresAt = Long.MAX_VALUE, userId = 7, apiToken = true))
+        assertEquals("pasted", auth.accessToken(rejected = "stale"))
+        assertEquals("pasted", credentials.hardcover()?.accessToken)
+    }
+
+    @Test fun `disconnecting a pasted token doesn't revoke it on Hardcover`() = runTest {
+        var calls = 0
+        val http = HttpClient(MockEngine { calls++; respond("{}", HttpStatusCode.OK) }) { expectSuccess = false }
+        credentials.setHardcover(OAuthTokens("pasted", null, expiresAt = Long.MAX_VALUE, userId = 7, apiToken = true))
+        HardcoverAuth(http, credentials).signOut()
+        assertEquals(0, calls)
+        assertEquals(null, credentials.hardcover())
+    }
+
+    @Test fun `old tokens saved before api tokens existed still load`() = runTest {
+        credentials.setHardcover(OAuthTokens("t", "r", expiresAt = 5, userId = 7))
+        assertTrue(credentials.hardcover()?.apiToken == false)
+    }
+
+    @Test fun `retired goodreads links are removed`() = runTest {
+        val dao = db.trackerLinkDao()
+        dao.upsert(com.absreader.data.db.TrackerLinkEntity("a", "b", "Goodreads", "1", title = "Dune"))
+        dao.upsert(com.absreader.data.db.TrackerLinkEntity("a", "b", "Hardcover", "2", title = "Dune"))
+        repo(CountingTracker()).removeRetiredTrackers()
+        assertEquals(null, dao.get("a", "b", "Goodreads"))
+        assertEquals("2", dao.get("a", "b", "Hardcover")?.remoteBookId)
+    }
+
+    @Test fun `pushes skip links for trackers that no longer exist`() = runTest {
+        val dao = db.trackerLinkDao()
+        dao.upsert(com.absreader.data.db.TrackerLinkEntity("a", "b", "Goodreads", "1", title = "Dune"))
+        db.progressDao().upsert(com.absreader.data.db.ProgressEntity("a", "b", null, 0.5, null, false, 1, 1, false))
+        assertEquals(false, repo(CountingTracker()).pushAll(force = true))
+    }
 }
