@@ -1,0 +1,4 @@
+• Hardcover: connect in Settings > Reading trackers by pasting your API token from your Hardcover account settings (hardcover.app/account/api). The token is checked with Hardcover before it's saved.
+• Hardcover sync now asks you to reconnect when your token expires or is revoked, instead of failing every update.
+• Fixed Hardcover sometimes signing you out when two updates ran at the same time.
+• Goodreads sync has been removed. Goodreads matches on your books are cleared automatically.
