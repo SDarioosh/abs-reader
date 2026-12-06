@@ -1,6 +1,5 @@
 package com.absreader.trackers
 
-import com.absreader.trackers.goodreads.GoodreadsParsing
 import com.absreader.trackers.hardcover.HardcoverAuth
 import com.absreader.trackers.hardcover.HardcoverParsing
 import kotlinx.serialization.json.Json
@@ -94,31 +93,29 @@ class HardcoverParsingTest {
         )
     }
 
+    @Test fun `pasted api tokens lose the Bearer prefix and quotes and whitespace`() {
+        assertEquals("abc.def", HardcoverAuth.cleanApiToken("  Bearer abc.def\n"))
+        assertEquals("abc.def", HardcoverAuth.cleanApiToken("abc.def"))
+        assertEquals("abc.def", HardcoverAuth.cleanApiToken("bearer\tabc.\ndef"))
+        assertEquals("abc.def", HardcoverAuth.cleanApiToken("Authorization: Bearer abc.def"))
+        assertEquals("abc.def", HardcoverAuth.cleanApiToken("\"Bearer abc.def\""))
+        assertEquals("", HardcoverAuth.cleanApiToken(" Bearer "))
+        assertEquals("", HardcoverAuth.cleanApiToken("  "))
+        // Only a separate "Bearer" word is a prefix.
+        assertEquals("BearerXYZ", HardcoverAuth.cleanApiToken("BearerXYZ"))
+    }
+
+    @Test fun `token errors are told apart from other GraphQL errors`() {
+        fun body(s: String) = json.parseToJsonElement(s).jsonObject
+        assertTrue(HardcoverParsing.isTokenError(body("""{"errors":[{"message":"Could not verify JWT: JWTExpired","extensions":{"code":"invalid-jwt"}}]}""")))
+        assertTrue(HardcoverParsing.isTokenError(body("""{"errors":[{"message":"Malformed Authorization header","extensions":{"code":"invalid-headers"}}]}""")))
+        assertFalse(HardcoverParsing.isTokenError(body("""{"errors":[{"message":"field 'x' not found","extensions":{"code":"validation-failed"}}]}""")))
+        assertFalse(HardcoverParsing.isTokenError(body("""{"data":{}}""")))
+    }
+
     @Test fun `random verifiers are long enough and differ`() {
         val a = HardcoverAuth.randomString(32)
         assertEquals(43, a.length)
         assertNotEquals(a, HardcoverAuth.randomString(32))
-    }
-}
-
-class GoodreadsParsingTest {
-    @Test fun `finds csrf token in either attribute order`() {
-        assertEquals("tok1", GoodreadsParsing.csrf("""<head><meta name="csrf-token" content="tok1" /></head>"""))
-        assertEquals("tok2", GoodreadsParsing.csrf("""<meta content="tok2" name="csrf-token">"""))
-        assertNull(GoodreadsParsing.csrf("<html></html>"))
-    }
-
-    @Test fun `detects the signed in user`() {
-        val signedIn = """<a href="/user/show/12345-sam">Profile</a> <a href="/user/sign_out">Sign out</a>"""
-        assertEquals("12345", GoodreadsParsing.session(signedIn)?.userId)
-        assertNull(GoodreadsParsing.session("""<a href="/user/sign_in">Sign in</a>"""))
-    }
-
-    @Test fun `parses autocomplete results`() {
-        val body = """[{"bookId":"234225","title":"Dune (Dune, #1)","bookTitleBare":"Dune","numPages":658,
-                        "imageUrl":"https://i/d.jpg","author":{"name":"Frank Herbert"}},{"title":"no id"}]"""
-        val books = GoodreadsParsing.autocomplete(Json, body)
-        assertEquals(listOf(TrackerBook("234225", "Dune", "Frank Herbert", "https://i/d.jpg", 658)), books)
-        assertTrue(GoodreadsParsing.autocomplete(Json, "<html>").isEmpty())
     }
 }

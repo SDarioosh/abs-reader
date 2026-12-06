@@ -1,6 +1,7 @@
 package com.absreader.trackers.hardcover
 
 import com.absreader.di.AppModule
+import com.absreader.trackers.OAuthTokens
 import com.absreader.trackers.PushResult
 import com.absreader.trackers.ReadingStatus
 import com.absreader.trackers.Tracker
@@ -56,7 +57,9 @@ class HardcoverTracker @Inject constructor(
     private val credentials: TrackerCredentials,
 ) : Tracker {
     override val id = TrackerId.Hardcover
-    override val available: Boolean get() = auth.available
+    /** A personal API token works in every build; OAuth sign-in also needs a client id. */
+    override val available: Boolean get() = true
+    val oauthAvailable: Boolean get() = auth.available
 
     override suspend fun isConnected() = credentials.hardcover() != null
 
@@ -68,6 +71,29 @@ class HardcoverTracker @Inject constructor(
         credentials.setHardcover(tokens)
         // Best effort: if this fails, push() looks the user up later.
         runCatching { userId() }
+    }
+
+    /**
+     * Connects with a personal API token from Hardcover's settings, checking it by looking up who
+     * it belongs to. Nothing stays saved if Hardcover doesn't accept it.
+     */
+    suspend fun connectWithToken(raw: String) {
+        val token = HardcoverAuth.cleanApiToken(raw)
+        if (token.isEmpty()) throw TrackerException.Failed("Paste your Hardcover API token.")
+        // Check the token before saving it, so a rejected or interrupted check leaves nothing behind
+        // (and doesn't replace a connection that works).
+        val me = try {
+            graphql(ME_QUERY, token = token).obj("me").let { (it as? JsonArray)?.firstOrNull() as? JsonObject ?: it as? JsonObject }
+        } catch (e: TrackerException.NotConnected) {
+            null
+        } catch (e: TrackerException.Failed) {
+            null
+        }
+        val userId = me?.int("id")
+            ?: throw TrackerException.Failed("Hardcover didn't accept that token. Copy it again from your Hardcover account settings.")
+        credentials.setHardcover(
+            OAuthTokens(token, refreshToken = null, expiresAt = Long.MAX_VALUE, userId = userId, username = me.str("username"), apiToken = true),
+        )
     }
 
     override suspend fun disconnect() = auth.signOut()
@@ -172,7 +198,7 @@ class HardcoverTracker @Inject constructor(
     private suspend fun userId(): Int {
         val tokens = credentials.hardcover() ?: throw TrackerException.NotConnected(id)
         tokens.userId?.let { return it }
-        val me = graphql("query { me { id username } }").obj("me")?.let { (it as? JsonArray)?.firstOrNull() as? JsonObject }
+        val me = graphql(ME_QUERY).obj("me").let { (it as? JsonArray)?.firstOrNull() as? JsonObject ?: it as? JsonObject }
         val userId = me?.int("id") ?: throw TrackerException.Failed("Hardcover didn't say who is signed in.")
         credentials.hardcover()?.let { credentials.setHardcover(it.copy(userId = userId, username = me.str("username"))) }
         return userId
@@ -204,13 +230,16 @@ class HardcoverTracker @Inject constructor(
         )
     }
 
-    /** Runs a GraphQL request, refreshing the token once on 401. Returns `data`. */
-    private suspend fun graphql(query: String, variables: JsonObject = JsonObject(emptyMap())): JsonObject {
-        var token = auth.accessToken()
+    /**
+     * Runs a GraphQL request, refreshing the token once on 401. Returns `data`. With [token], uses
+     * that token instead of the stored one and never refreshes or clears anything.
+     */
+    private suspend fun graphql(query: String, variables: JsonObject = JsonObject(emptyMap()), token: String? = null): JsonObject {
+        var current = token ?: auth.accessToken()
         repeat(2) { attempt ->
             val response = try {
                 http.post(GRAPHQL) {
-                    header(HttpHeaders.Authorization, "Bearer $token")
+                    header(HttpHeaders.Authorization, "Bearer $current")
                     header(HttpHeaders.UserAgent, "${AppModule.USER_AGENT} hardcover-sync")
                     contentType(ContentType.Application.Json)
                     setBody(json.encodeToString(JsonObject.serializer(), buildJsonObject { put("query", query); put("variables", variables) }))
@@ -219,19 +248,29 @@ class HardcoverTracker @Inject constructor(
                 throw TrackerException.Network(id, e)
             }
             when (response.status) {
-                HttpStatusCode.Unauthorized -> if (attempt == 0) {
-                    token = auth.accessToken(forceRefresh = true)
+                HttpStatusCode.Unauthorized -> if (attempt == 0 && token == null) {
+                    current = auth.accessToken(rejected = current)
                     return@repeat
-                } else throw TrackerException.NotConnected(id)
+                } else {
+                    throw TrackerException.NotConnected(id)
+                }
                 HttpStatusCode.TooManyRequests -> throw TrackerException.RateLimited(id)
                 HttpStatusCode.Forbidden -> throw TrackerException.Failed(
-                    "Hardcover refused the request. Reconnect Hardcover to grant library access.",
+                    "Hardcover refused the request. Disconnect and reconnect Hardcover in Settings.",
                 )
             }
             // Outages answer with HTML error pages: retry those later instead of failing on the JSON.
             if (response.status.value >= 500) throw TrackerException.Network(id, java.io.IOException("HTTP ${response.status.value}"))
             val body = runCatching { json.parseToJsonElement(response.bodyAsText()).jsonObject }.getOrNull()
                 ?: throw TrackerException.Failed("Hardcover returned an unexpected response (HTTP ${response.status.value}).")
+            // Hasura reports a bad or expired token as HTTP 200 with an invalid-jwt error: handle it as a 401.
+            if (HardcoverParsing.isTokenError(body)) {
+                if (attempt == 0 && token == null) {
+                    current = auth.accessToken(rejected = current)
+                    return@repeat
+                }
+                throw TrackerException.NotConnected(id)
+            }
             HardcoverParsing.errorMessage(body)?.let { throw TrackerException.Failed("Hardcover: $it") }
             if (response.status.value !in 200..299) throw TrackerException.Failed("Hardcover returned HTTP ${response.status.value}.")
             return body.obj("data") as? JsonObject ?: JsonObject(emptyMap())
@@ -246,6 +285,7 @@ class HardcoverTracker @Inject constructor(
     }
 
     companion object {
+        private const val ME_QUERY = "query { me { id username } }"
         const val GRAPHQL = "https://api.hardcover.app/v1/graphql"
     }
 }
@@ -262,6 +302,17 @@ internal object HardcoverParsing {
             return (e as? JsonObject)?.str("message") ?: (e as? JsonPrimitive)?.contentOrNull ?: e.toString()
         }
         return body.str("error_description") ?: body.str("error")
+    }
+
+    /** True when the errors say the token itself was refused (Hasura answers these with HTTP 200). */
+    fun isTokenError(body: JsonObject): Boolean {
+        val errors = body.obj("errors") as? JsonArray ?: return false
+        return errors.any { e ->
+            val o = e as? JsonObject ?: return@any false
+            val code = (o.obj("extensions") as? JsonObject)?.str("code")
+            val message = o.str("message").orEmpty()
+            code == "invalid-jwt" || code == "invalid-headers" || message.contains("JWT", ignoreCase = false)
+        }
     }
 
     /** `search.results` is the raw Typesense response: `{ found, hits: [{ document: {...} }] }`. */

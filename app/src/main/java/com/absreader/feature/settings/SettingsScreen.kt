@@ -66,6 +66,7 @@ class SettingsViewModel @Inject constructor(
     private val trackers: com.absreader.trackers.TrackerRepository,
     private val trackerCredentials: com.absreader.trackers.TrackerCredentials,
     private val hardcoverAuth: com.absreader.trackers.hardcover.HardcoverAuth,
+    private val hardcover: com.absreader.trackers.hardcover.HardcoverTracker,
     private val trackerSync: com.absreader.trackers.TrackerSyncScheduler,
     private val downloads: com.absreader.download.Downloads,
     private val progress: com.absreader.sync.ProgressRepository,
@@ -93,6 +94,15 @@ class SettingsViewModel @Inject constructor(
             androidx.browser.customtabs.CustomTabsIntent.Builder().build().launchUrl(context, uri)
         }.onFailure { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri)) }
     }
+
+    val hardcoverOAuthAvailable: Boolean get() = hardcover.oauthAvailable
+
+    /** Returns an error message, or null when connected. */
+    suspend fun connectHardcoverToken(token: String): String? =
+        runCatching { hardcover.connectWithToken(token) }.exceptionOrNull()?.let {
+            if (it is kotlinx.coroutines.CancellationException) throw it
+            it.message ?: "Couldn't connect Hardcover."
+        }
 
     fun disconnect(id: com.absreader.trackers.TrackerId) = viewModelScope.launch { trackers.disconnect(id) }
 
@@ -167,7 +177,7 @@ fun SettingsScreen(
     val eink by viewModel.einkMode.collectAsStateWithLifecycle()
     var confirmLogout by remember { mutableStateOf(false) }
     var editHeaders by remember { mutableStateOf(false) }
-    var confirmGoodreads by remember { mutableStateOf(false) }
+    var connectHardcover by remember { mutableStateOf(false) }
     var chooseLibrary by remember { mutableStateOf(false) }
     val defaultLibraryId by viewModel.defaultLibraryId.collectAsStateWithLifecycle()
     val libraries by viewModel.libraries.collectAsStateWithLifecycle()
@@ -284,14 +294,12 @@ fun SettingsScreen(
             val context = androidx.compose.ui.platform.LocalContext.current
             trackerRows.forEach { row ->
                 ListItem(
-                    headlineContent = { Text(row.id.displayName + if (row.id == com.absreader.trackers.TrackerId.Goodreads) " (experimental)" else "") },
+                    headlineContent = { Text(row.id.displayName) },
                     supportingContent = {
                         Text(
                             when {
-                                !row.available -> "Not set up in this build (needs a Hardcover app client id)."
+                                !row.available -> "Not available in this build."
                                 row.connected -> "Connected as ${row.account ?: "you"}. Progress and status update as you read."
-                                row.id == com.absreader.trackers.TrackerId.Goodreads ->
-                                    "Updates your shelves and progress through the Goodreads website. May stop working if Goodreads changes."
                                 else -> "Update your Hardcover progress and status automatically."
                             },
                         )
@@ -301,8 +309,7 @@ fun SettingsScreen(
                             TextButton(onClick = {
                                 when {
                                     row.connected -> viewModel.disconnect(row.id)
-                                    row.id == com.absreader.trackers.TrackerId.Hardcover -> viewModel.connectHardcover(context)
-                                    else -> confirmGoodreads = true
+                                    row.id == com.absreader.trackers.TrackerId.Hardcover -> connectHardcover = true
                                 }
                             }) { Text(if (row.connected) "Disconnect" else "Connect") }
                         }
@@ -340,25 +347,59 @@ fun SettingsScreen(
         }
     }
 
-    if (confirmGoodreads) {
+    if (connectHardcover) {
         val context = androidx.compose.ui.platform.LocalContext.current
+        var token by remember { mutableStateOf("") }
+        var error by remember { mutableStateOf<String?>(null) }
+        var busy by remember { mutableStateOf(false) }
         AlertDialog(
-            onDismissRequest = { confirmGoodreads = false },
-            title = { Text("Connect Goodreads?") },
+            onDismissRequest = { if (!busy) connectHardcover = false },
+            title = { Text("Connect Hardcover") },
             text = {
-                Text(
-                    "Goodreads has no public API, so ABS Reader signs in to the Goodreads website and updates your " +
-                        "shelves and progress the way the site does. This may be against Goodreads' terms of use, and it " +
-                        "can stop working without notice. Your Goodreads password goes only to Goodreads.",
-                )
+                Column {
+                    Text(
+                        "Open your Hardcover account settings, copy your API token, and paste it here. " +
+                            "The token is stored encrypted on this device and sent only to Hardcover.",
+                    )
+                    TextButton(onClick = {
+                        runCatching {
+                            context.startActivity(
+                                android.content.Intent(
+                                    android.content.Intent.ACTION_VIEW,
+                                    android.net.Uri.parse(com.absreader.trackers.hardcover.HardcoverAuth.API_TOKEN_PAGE),
+                                ),
+                            )
+                        }
+                    }) { Text("Open Hardcover settings") }
+                    androidx.compose.material3.OutlinedTextField(
+                        value = token,
+                        onValueChange = { token = it; error = null },
+                        label = { Text("API token") },
+                        singleLine = true,
+                        enabled = !busy,
+                        isError = error != null,
+                        supportingText = error?.let { e -> { Text(e) } },
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    )
+                    if (viewModel.hardcoverOAuthAvailable) {
+                        TextButton(enabled = !busy, onClick = {
+                            connectHardcover = false
+                            viewModel.connectHardcover(context)
+                        }) { Text("Sign in with Hardcover instead") }
+                    }
+                }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    confirmGoodreads = false
-                    context.startActivity(android.content.Intent(context, com.absreader.trackers.goodreads.GoodreadsLoginActivity::class.java))
-                }) { Text("Continue") }
+                TextButton(enabled = !busy && token.isNotBlank(), onClick = {
+                    busy = true
+                    scope.launch {
+                        error = viewModel.connectHardcoverToken(token)
+                        busy = false
+                        if (error == null) connectHardcover = false
+                    }
+                }) { Text(if (busy) "Checking…" else "Connect") }
             },
-            dismissButton = { TextButton(onClick = { confirmGoodreads = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(enabled = !busy, onClick = { connectHardcover = false }) { Text("Cancel") } },
         )
     }
 

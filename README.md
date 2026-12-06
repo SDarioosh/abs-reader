@@ -14,7 +14,7 @@ Rendering is done by the [Readium Kotlin Toolkit](https://github.com/readium/kot
 | 2. Reader core: EPUB, PDF, CBZ, reader settings, local progress | Done |
 | 3. ABS progress sync: two-way, offline queue, epub.js CFI interop, live updates | Done |
 | 4. Full reader: highlights, notes, bookmarks, search, TTS, dictionary, stats | Done |
-| 5. Trackers: Hardcover, then Goodreads (opt-in, best effort) | Done |
+| 5. Trackers: Hardcover | Done |
 | 6. Polish: widget, accessibility, release builds, F-Droid metadata | Done |
 
 ## Features so far
@@ -66,20 +66,20 @@ Rendering is done by the [Readium Kotlin Toolkit](https://github.com/readium/kot
 
 ## Reading trackers
 
-- **Hardcover:** sign in with Hardcover (OAuth). The app sets the book to Currently Reading,
+- **Hardcover:** in Settings → Reading trackers, tap **Connect** and paste your API token from
+  Hardcover's account settings (hardcover.app/account/api). Builds with a Hardcover OAuth client id
+  also offer **Sign in with Hardcover**. The app sets the book to Currently Reading,
   updates the page you're on (from your percentage and the edition's page count), and marks it Read
   when you finish. Books are matched by ISBN, or by exact title and author; you can change or remove
   a match on the book's page.
-- **Goodreads (experimental, off by default):** Goodreads has no public API, so the app signs in to
-  the Goodreads website in a WebView and updates shelves and progress the way the site does. This
-  may be against Goodreads' terms and can break when they change their pages.
 
 Updates are batched: at most one per minute, and only when the status changes or progress moves
 by 1% or more.
 
-### Hardcover setup (once, for whoever builds the app)
+### Hardcover OAuth sign-in (optional, for whoever builds the app)
 
-Hardcover requires each app to have its own OAuth client:
+Connecting with an API token works in every build. To also offer browser sign-in, the app needs
+its own Hardcover OAuth client:
 
 1. Go to Hardcover's developer apps page and create an app with **Application type: Mobile,
    desktop, or CLI**.
@@ -89,7 +89,7 @@ Hardcover requires each app to have its own OAuth client:
 3. Put the client id in `~/.gradle/gradle.properties` as `hardcoverClientId=...` (or set the
    `HARDCOVER_CLIENT_ID` environment variable / CI secret). It's a public identifier, not a secret.
 
-Without it, the app builds normally and Settings shows Hardcover as not set up.
+Without it, the app builds normally and Hardcover connects with an API token only.
 
 ## Building
 
@@ -167,7 +167,7 @@ app/src/main/java/com/absreader/
   tts/         Read-aloud controller and background media service
   lookup/      Dictionary client
   stats/       Reading-session tracking and stats
-  trackers/    Hardcover (OAuth + GraphQL) and Goodreads (website session) sync
+  trackers/    Hardcover sync (API token or OAuth, GraphQL)
   net/         Per-server TLS pinning and custom headers
   widget/      Continue-reading home-screen widget
   download/    Offline downloads

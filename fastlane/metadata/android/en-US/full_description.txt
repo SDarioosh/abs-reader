@@ -25,7 +25,6 @@ ABS Reader is an ebook reader for your own Audiobookshelf server. Browse your li
 <b>Stay in sync</b>
 • Reading progress syncs with Audiobookshelf, live while the app is open
 • Optional Hardcover sync for status and progress
-• Optional, experimental Goodreads sync
 
 <b>Stats</b>
 • Reading time, streaks, a seven-day chart and time per book

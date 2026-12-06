@@ -91,10 +91,25 @@ class HardcoverAuth @Inject constructor(
         return response.toTokens()
     }
 
-    /** A usable access token, refreshing it if it's about to expire. */
-    suspend fun accessToken(forceRefresh: Boolean = false, now: () -> Long = System::currentTimeMillis): String =
+    /**
+     * A usable access token, refreshing it if it's about to expire. Pass the token Hardcover just
+     * [rejected] to get a new one: if another request already replaced it (a refresh, or the user
+     * reconnecting), that newer token is returned instead of refreshing again with a spent refresh
+     * token or signing out a connection that works.
+     */
+    suspend fun accessToken(rejected: String? = null, now: () -> Long = System::currentTimeMillis): String =
         refreshLock.withLock {
             val tokens = credentials.hardcover() ?: throw TrackerException.NotConnected(TrackerId.Hardcover)
+            if (rejected != null && tokens.accessToken != rejected) return tokens.accessToken
+            val forceRefresh = rejected != null
+            if (tokens.apiToken) {
+                // A pasted API token can't be refreshed: once Hardcover rejects it, the user pastes a new one.
+                if (forceRefresh) {
+                    credentials.setHardcover(null)
+                    throw TrackerException.NotConnected(TrackerId.Hardcover)
+                }
+                return tokens.accessToken
+            }
             if (!forceRefresh && tokens.expiresAt - 60_000 > now()) return tokens.accessToken
             val refresh = tokens.refreshToken ?: throw TrackerException.NotConnected(TrackerId.Hardcover)
             val renewed = tokenRequest(
@@ -117,8 +132,9 @@ class HardcoverAuth @Inject constructor(
     suspend fun signOut() {
         val tokens = credentials.hardcover()
         credentials.setHardcover(null)
-        // Revoke so the session doesn't linger on the user's authorized apps page.
-        tokens?.let {
+        // Revoke so the session doesn't linger on the user's authorized apps page. A pasted API
+        // token is the user's own: they manage it on Hardcover.
+        tokens?.takeUnless { it.apiToken }?.let {
             runCatching {
                 http.submitForm(
                     REVOKE,
@@ -149,6 +165,17 @@ class HardcoverAuth @Inject constructor(
         OAuthTokens(accessToken, refreshToken, now + expiresIn * 1000)
 
     companion object {
+        /** Where users find their personal API token. */
+        const val API_TOKEN_PAGE = "https://hardcover.app/account/api"
+
+        /** Accepts a token pasted with or without the "Bearer " prefix Hardcover shows it with. */
+        fun cleanApiToken(raw: String): String {
+            var token = raw.trim().trim('"', '\'', '`').trim()
+            token = token.replace(Regex("^authorization\\s*:\\s*", RegexOption.IGNORE_CASE), "")
+            token = token.replace(Regex("^bearer(\\s+|$)", RegexOption.IGNORE_CASE), "")
+            return token.trim('"', '\'', '`').filterNot { it.isWhitespace() }
+        }
+
         const val AUTHORIZE = "https://hardcover.app/oauth2/authorize"
         const val TOKEN = "https://api.hardcover.app/oauth2/token"
         const val REVOKE = "https://api.hardcover.app/oauth2/revoke"
