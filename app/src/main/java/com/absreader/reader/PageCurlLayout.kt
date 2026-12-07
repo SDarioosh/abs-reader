@@ -33,13 +33,18 @@ import kotlin.math.sin
  *
  * The navigator itself turns instantly; this view snapshots the page before the turn and draws
  * the old page folding away over the new one (or the previous page folding back over the old one).
- * Horizontal swipes are taken over from the navigator so the curl follows the finger.
+ * Horizontal swipes are taken over from the navigator so the curl follows the finger. When
+ * [Host.instantSwipeEnabled] (e-ink), a swipe is taken over too, but turns the page at once with no
+ * movement on screen, as e-ink screens need.
  */
 class PageCurlLayout(context: Context) : FrameLayout(context) {
 
     interface Host {
         /** Whether turns should curl right now (setting on, paginated, no controls or selection showing). */
         fun curlEnabled(): Boolean
+
+        /** Whether swipes should turn the page instantly, without the navigator's sliding pages. */
+        fun instantSwipeEnabled(): Boolean
 
         /** Whether the next page lies to the left, as in right-to-left books. */
         fun rightToLeft(): Boolean
@@ -76,6 +81,8 @@ class PageCurlLayout(context: Context) : FrameLayout(context) {
 
     // Gesture state.
     private var tracking = false
+    private var instantSwipe = false
+    private var swallowing = false
     private var dragging = false
     private var downX = 0f
     private var downY = 0f
@@ -118,6 +125,12 @@ class PageCurlLayout(context: Context) : FrameLayout(context) {
     // region Gestures
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) swallowing = false
+        if (swallowing) {
+            // The rest of a swipe that already turned the page instantly.
+            if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) swallowing = false
+            return true
+        }
         if (dragging) {
             onDrag(ev)
             return true
@@ -140,7 +153,8 @@ class PageCurlLayout(context: Context) : FrameLayout(context) {
     private fun track(ev: MotionEvent): Boolean {
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                tracking = !turning && host?.curlEnabled() == true
+                instantSwipe = !turning && host?.instantSwipeEnabled() == true
+                tracking = instantSwipe || (!turning && host?.curlEnabled() == true)
                 downX = ev.x
                 downY = ev.y
                 downTime = SystemClock.uptimeMillis()
@@ -160,6 +174,11 @@ class PageCurlLayout(context: Context) : FrameLayout(context) {
                         tracking = false
                         val rtl = host?.rightToLeft() == true
                         val goForward = (dx < 0) != rtl
+                        if (instantSwipe) {
+                            host?.turn(goForward)
+                            swallowing = true
+                            return true
+                        }
                         dragging = true
                         dragStartPoint.set(ev.x, ev.y)
                         beginTurn(goForward, cornerAtBottom = downY > height / 2f) { }

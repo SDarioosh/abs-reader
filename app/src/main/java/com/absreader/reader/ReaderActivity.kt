@@ -431,9 +431,16 @@ class ReaderActivity : AppCompatActivity() {
     private val curlHost = object : PageCurlLayout.Host {
         private var turnedFrom: Locator? = null
 
+        override fun curlEnabled(): Boolean =
+            viewModel.readerSettings.value.pageTurnAnimation && !viewModel.einkMode.value && turnsSideways()
+
+        // E-ink screens ghost and smear while the navigator slides its pages under the finger.
+        override fun instantSwipeEnabled(): Boolean = viewModel.einkMode.value && turnsSideways()
+
+        /** Whether swipes turn pages: paginated sideways, with no controls showing. */
         @OptIn(ExperimentalReadiumApi::class)
-        override fun curlEnabled(): Boolean {
-            if (!viewModel.readerSettings.value.pageTurnAnimation || viewModel.einkMode.value || chromeVisible) return false
+        private fun turnsSideways(): Boolean {
+            if (chromeVisible) return false
             // PDFs scroll; reflowable and image books turn pages sideways.
             val nav = navigator as? OverflowableNavigator ?: return false
             if (nav !is EpubNavigatorFragment && nav !is ImageNavigatorFragment) return false
