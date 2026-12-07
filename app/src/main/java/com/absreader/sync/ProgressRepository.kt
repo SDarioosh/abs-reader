@@ -32,6 +32,24 @@ class ProgressRepository @Inject constructor(
 ) {
     private val mutex = Mutex()
 
+    /**
+     * What this device pushed lately, per `accountId|itemId`, so the server's late echo of an older
+     * page isn't taken for another device's newer position (see [ProgressMerge.Decision.StaleEcho]).
+     */
+    private val pushLog = java.util.concurrent.ConcurrentHashMap<String, List<ProgressMerge.Pushed>>()
+
+    private fun pushKey(accountId: String, itemId: String) = "$accountId|$itemId"
+
+    private fun recordPush(row: ProgressEntity, sentAtServerMs: Long) {
+        val pushed = ProgressMerge.Pushed(row.ebookLocation, row.progress, row.isFinished, sentAtServerMs)
+        pushLog.compute(pushKey(row.accountId, row.itemId)) { _, old ->
+            ProgressMerge.keepRecent(old.orEmpty() + pushed, now = sentAtServerMs)
+        }
+    }
+
+    private fun recentPushes(accountId: String, itemId: String, now: Long): List<ProgressMerge.Pushed> =
+        ProgressMerge.keepRecent(pushLog[pushKey(accountId, itemId)].orEmpty(), now)
+
     fun observe(accountId: String, itemId: String): Flow<ProgressEntity?> = dao.observe(accountId, itemId)
 
     fun observeAll(accountId: String): Flow<List<ProgressEntity>> = dao.observeAll(accountId)
@@ -153,8 +171,22 @@ class ProgressRepository @Inject constructor(
         if (remote.episodeId != null) return false
         val hasEbookData = remote.ebookLocation != null || (remote.ebookProgress ?: 0.0) > 0.0 || remote.isFinished
         if (!hasEbookData) return false
-        return when (ProgressMerge.decide(local, remote)) {
+        val pushes = recentPushes(accountId, remote.libraryItemId, clock.now(ClockOffsets.serverOf(accountId)))
+        return when (ProgressMerge.decide(local, remote, pushes)) {
             ProgressMerge.Decision.KeepLocal -> false
+            ProgressMerge.Decision.StaleEcho -> {
+                // The server holds a page this device has since left: keep ours, and push it again
+                // so the server (and other devices) end on it too.
+                dao.upsert(
+                    local!!.copy(
+                        localUpdatedAt = maxOf(local.localUpdatedAt, remote.lastUpdate + 1),
+                        remoteUpdatedAt = remote.lastUpdate,
+                        dirty = true,
+                    )
+                )
+                scheduler.schedulePush()
+                false
+            }
             ProgressMerge.Decision.AcknowledgeOnly -> {
                 // Same position, but the server may have hidden or unhidden it.
                 dao.upsert(local!!.copy(remoteUpdatedAt = remote.lastUpdate, dirty = false, hidden = remote.hideFromContinueListening))
@@ -233,6 +265,7 @@ class ProgressRepository @Inject constructor(
                     continue
                 }
                 val sentAt = System.currentTimeMillis()
+                recordPush(row, clock.toServer(account.serverUrl, sentAt))
                 client.updateProgress(
                     row.itemId,
                     AbsProgressUpdate(row.ebookLocation, row.progress, row.isFinished, row.hidden),
@@ -279,7 +312,34 @@ class ProgressRepository @Inject constructor(
 
 /** Pure merge rules, kept separate so they can be unit tested. */
 object ProgressMerge {
-    enum class Decision { KeepLocal, TakeRemote, AcknowledgeOnly }
+    enum class Decision {
+        KeepLocal,
+        TakeRemote,
+        AcknowledgeOnly,
+
+        /**
+         * The server's copy is one this device pushed and has since moved on from, e.g. the page
+         * before a few quick turns back: a push of it reached the server after the next page turn
+         * was saved here, so it looks newer. Keep the local position and push it again.
+         */
+        StaleEcho,
+    }
+
+    /** A position this device pushed, sent at [sentAtServerMs] (on the server's clock). */
+    data class Pushed(val ebookLocation: String?, val progress: Double, val isFinished: Boolean, val sentAtServerMs: Long)
+
+    /** How long a push is remembered: its echo arrives within seconds, but a push can be slow. */
+    const val PUSH_MEMORY_MS = 2 * 60_000L
+
+    fun keepRecent(pushes: List<Pushed>, now: Long): List<Pushed> =
+        pushes.filter { now - it.sentAtServerMs <= PUSH_MEMORY_MS }.takeLast(MAX_REMEMBERED_PUSHES)
+
+    private const val MAX_REMEMBERED_PUSHES = 20
+
+    private fun samePosition(remote: AbsMediaProgress, ebookLocation: String?, progress: Double, isFinished: Boolean) =
+        remote.ebookLocation == ebookLocation &&
+            abs((remote.ebookProgress ?: 0.0) - progress) < 0.0005 &&
+            remote.isFinished == isFinished
 
     /**
      * `remoteUpdatedAt` to store after a successful push sent at [sentAtServerMs] (device send time
@@ -305,15 +365,21 @@ object ProgressMerge {
     fun missingMeansDeleted(local: ProgressEntity, requestedAtServerMs: Long): Boolean =
         wasOnServer(local) && local.remoteUpdatedAt + 2 * CLOCK_UNCERTAINTY_MS < requestedAtServerMs
 
-    fun decide(local: ProgressEntity?, remote: AbsMediaProgress): Decision {
+    /** [ownPushes]: positions this device pushed lately, to recognize the server echoing an old one. */
+    fun decide(local: ProgressEntity?, remote: AbsMediaProgress, ownPushes: List<Pushed> = emptyList()): Decision {
         if (local == null) return Decision.TakeRemote
         if (remote.lastUpdate <= local.remoteUpdatedAt) return Decision.KeepLocal
         if (local.dirty && local.localUpdatedAt >= remote.lastUpdate) return Decision.KeepLocal
         // The server echoes what we pushed: keep our precise locator.
-        val same = remote.ebookLocation == local.ebookLocation &&
-            abs((remote.ebookProgress ?: 0.0) - local.progress) < 0.0005 &&
-            remote.isFinished == local.isFinished
+        val same = samePosition(remote, local.ebookLocation, local.progress, local.isFinished)
         if (same) return if (local.dirty) Decision.KeepLocal else Decision.AcknowledgeOnly
+        // Our own older push, landing on the server after we moved on. The server stamps a record
+        // when it gets it, never earlier than we sent it.
+        val ownEcho = ownPushes.any {
+            it.sentAtServerMs <= remote.lastUpdate + CLOCK_UNCERTAINTY_MS &&
+                samePosition(remote, it.ebookLocation, it.progress, it.isFinished)
+        }
+        if (ownEcho) return Decision.StaleEcho
         if (!local.dirty && local.localUpdatedAt >= remote.lastUpdate) return Decision.KeepLocal
         return Decision.TakeRemote
     }
