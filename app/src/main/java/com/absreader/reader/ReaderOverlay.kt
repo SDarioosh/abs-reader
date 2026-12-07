@@ -142,6 +142,32 @@ fun ReaderOverlay(
                 if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) onGo(jump.locator)
                 viewModel.dismissRemoteJump()
             }
+            val journalOffer by viewModel.journalOffer.collectAsStateWithLifecycle()
+            LaunchedEffect(journalOffer) {
+                journalOffer ?: return@LaunchedEffect
+                val result = snackbar.showSnackbar(
+                    message = "Post this highlight to your Hardcover journal?",
+                    actionLabel = "Post",
+                    withDismissAction = true,
+                    duration = androidx.compose.material3.SnackbarDuration.Long,
+                )
+                viewModel.answerJournalOffer(result == androidx.compose.material3.SnackbarResult.ActionPerformed)
+            }
+            val finishPrompt by viewModel.finishPrompt.collectAsStateWithLifecycle()
+            finishPrompt?.let { prompt ->
+                // Keyed on loadedAt so the sheet refills when Hardcover's current rating arrives.
+                androidx.compose.runtime.key(prompt.loadedAt) {
+                    com.absreader.feature.hardcover.RateBookDialog(
+                        title = session.title,
+                        initialRating = prompt.rating,
+                        initialReview = prompt.review,
+                        initialSpoilers = prompt.spoilers,
+                        markFinished = prompt.markFinished,
+                        onConfirm = { rating, review, spoilers -> viewModel.answerFinishPrompt(true, rating, review, spoilers) },
+                        onDismiss = { viewModel.answerFinishPrompt(false, null, null, false) },
+                    )
+                }
+            }
 
             val chromeColor = MaterialTheme.colorScheme.surfaceContainer
             val bookmarked = viewModel.bookmarkAt(locator) != null

@@ -157,6 +157,10 @@ class HardcoverTracker @Inject constructor(
             entry = findUserBook(userId, bookId) ?: entry
         }
         val current = entry
+        if (status == ReadingStatus.Read) {
+            finishRead(current.id, editionId, book.pages)
+            return PushResult(userBookId = current.id.toString(), readId = null)
+        }
 
         var readId = current.readId
         if (status == ReadingStatus.Reading) {
@@ -192,10 +196,38 @@ class HardcoverTracker @Inject constructor(
     }
 
     /**
+     * Gives the latest read a finish date, so Hardcover's history and yearly stats count it. A read
+     * Hardcover already closed is left alone; a book marked Read without any read gets one.
+     */
+    private suspend fun finishRead(userBookId: Int, editionId: Int?, pages: Int?) {
+        val today = LocalDate.now().toString()
+        val latest = (graphql(LATEST_READ, buildJsonObject { put("ub", userBookId) }).obj("user_book_reads") as? JsonArray)
+            ?.firstOrNull() as? JsonObject
+        val read = latest?.let { HardcoverParsing.read(it) }
+        when {
+            read != null && read.finishedAt != null -> Unit
+            read != null -> graphql(
+                UPDATE_READ,
+                buildJsonObject {
+                    put("id", read.id)
+                    put("o", HardcoverParsing.finishedReadInput(today, read.startedAt, editionId, pages))
+                },
+            ).mutationResult("update_user_book_read")
+            else -> graphql(
+                INSERT_READ,
+                buildJsonObject {
+                    put("ub", userBookId)
+                    put("o", HardcoverParsing.finishedReadInput(today, null, editionId, pages))
+                },
+            ).mutationResult("insert_user_book_read")
+        }
+    }
+
+    /**
      * The signed-in user's id. Sign-in stores it, but if that lookup failed (network) the tokens
      * were saved without it and every push failed with "Connect Hardcover"; look it up now instead.
      */
-    private suspend fun userId(): Int {
+    internal suspend fun userId(): Int {
         val tokens = credentials.hardcover() ?: throw TrackerException.NotConnected(id)
         tokens.userId?.let { return it }
         val me = graphql(ME_QUERY).obj("me").let { (it as? JsonArray)?.firstOrNull() as? JsonObject ?: it as? JsonObject }
@@ -234,7 +266,7 @@ class HardcoverTracker @Inject constructor(
      * Runs a GraphQL request, refreshing the token once on 401. Returns `data`. With [token], uses
      * that token instead of the stored one and never refreshes or clears anything.
      */
-    private suspend fun graphql(query: String, variables: JsonObject = JsonObject(emptyMap()), token: String? = null): JsonObject {
+    internal suspend fun graphql(query: String, variables: JsonObject = JsonObject(emptyMap()), token: String? = null): JsonObject {
         var current = token ?: auth.accessToken()
         repeat(2) { attempt ->
             val response = try {
@@ -255,9 +287,15 @@ class HardcoverTracker @Inject constructor(
                     throw TrackerException.NotConnected(id)
                 }
                 HttpStatusCode.TooManyRequests -> throw TrackerException.RateLimited(id)
-                HttpStatusCode.Forbidden -> throw TrackerException.Failed(
-                    "Hardcover refused the request. Disconnect and reconnect Hardcover in Settings.",
-                )
+                HttpStatusCode.Forbidden -> {
+                    // A connection without the permission this request needs: say which.
+                    val body = runCatching { json.parseToJsonElement(response.bodyAsText()).jsonObject }.getOrNull()
+                    HardcoverParsing.missingScope(body)?.let { scopes ->
+                        val apiToken = token != null || credentials.hardcover()?.apiToken == true
+                        throw TrackerException.MissingScope(id, scopes, apiToken)
+                    }
+                    throw TrackerException.Failed("Hardcover refused the request. Disconnect and reconnect Hardcover in Settings.")
+                }
             }
             // Outages answer with HTML error pages: retry those later instead of failing on the JSON.
             if (response.status.value >= 500) throw TrackerException.Network(id, java.io.IOException("HTTP ${response.status.value}"))
@@ -278,7 +316,7 @@ class HardcoverTracker @Inject constructor(
         throw TrackerException.NotConnected(id)
     }
 
-    private fun JsonObject.mutationResult(field: String): JsonObject {
+    internal fun JsonObject.mutationResult(field: String): JsonObject {
         val result = obj(field) as? JsonObject ?: throw TrackerException.Failed("Hardcover didn't save the change.")
         result.str("error")?.let { throw TrackerException.Failed("Hardcover: $it") }
         return result
@@ -286,6 +324,9 @@ class HardcoverTracker @Inject constructor(
 
     companion object {
         private const val ME_QUERY = "query { me { id username } }"
+        private val LATEST_READ = """query LatestRead(${'$'}ub: Int!) { user_book_reads(where: {user_book_id: {_eq: ${'$'}ub}}, order_by: {id: desc}, limit: 1) { id started_at finished_at progress_pages } }"""
+        private val UPDATE_READ = """mutation FinishRead(${'$'}id: Int!, ${'$'}o: DatesReadInput!) { update_user_book_read(id: ${'$'}id, object: ${'$'}o) { id error } }"""
+        private val INSERT_READ = """mutation AddRead(${'$'}ub: Int!, ${'$'}o: DatesReadInput!) { insert_user_book_read(user_book_id: ${'$'}ub, user_book_read: ${'$'}o) { id error } }"""
         const val GRAPHQL = "https://api.hardcover.app/v1/graphql"
     }
 }
@@ -302,6 +343,32 @@ internal object HardcoverParsing {
             return (e as? JsonObject)?.str("message") ?: (e as? JsonPrimitive)?.contentOrNull ?: e.toString()
         }
         return body.str("error_description") ?: body.str("error")
+    }
+
+    /** The scopes a 403 `insufficient_scope` answer says are missing, or null for any other refusal. */
+    fun missingScope(body: JsonObject?): String? {
+        body ?: return null
+        if (body.str("error") != "insufficient_scope") return null
+        return body.str("scope")?.takeIf { it.isNotBlank() }
+            ?: body.str("error_description")?.substringAfter("Missing scopes:", "")?.trim()?.takeIf { it.isNotBlank() }
+            ?: "more permissions"
+    }
+
+    fun read(o: JsonObject): HardcoverRead? = HardcoverRead(
+        id = o.int("id") ?: return null,
+        startedAt = o.str("started_at")?.let(::parseDate),
+        finishedAt = o.str("finished_at")?.let(::parseDate),
+        progressPages = o.int("progress_pages"),
+    )
+
+    fun parseDate(value: String): LocalDate? = runCatching { LocalDate.parse(value.take(10)) }.getOrNull()
+
+    /** A read's dates when it's finished: started today if it never had a start, at the last page. */
+    fun finishedReadInput(today: String, startedAt: LocalDate?, editionId: Int?, pages: Int?): JsonObject = buildJsonObject {
+        put("finished_at", today)
+        put("started_at", startedAt?.toString() ?: today)
+        pages?.takeIf { it > 0 }?.let { put("progress_pages", it) }
+        editionId?.let { put("edition_id", it) }
     }
 
     /** True when the errors say the token itself was refused (Hasura answers these with HTTP 200). */

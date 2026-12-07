@@ -93,6 +93,10 @@ data class AnnotationEntity(
     val progression: Double = 0.0,
     val createdAt: Long,
     val updatedAt: Long,
+    /** The Hardcover reading journal entry this highlight was posted as. */
+    val journalId: Long? = null,
+    /** Waiting to be posted (or, with [journalId], updated) on Hardcover. */
+    @androidx.room.ColumnInfo(defaultValue = "0") val journalPending: Boolean = false,
 )
 
 /** One stretch of active reading. Idle gaps end a session. */
@@ -133,4 +137,10 @@ data class TrackerLinkEntity(
     val lastPushedStatus: String? = null,
     val lastSyncedAt: Long? = null,
     val lastError: String? = null,
+    /** A rating and review waiting to be sent (set while offline, or until the next sync). */
+    @androidx.room.ColumnInfo(defaultValue = "0") val ratingPending: Boolean = false,
+    /** Half stars, 0.5 to 5; null with [ratingPending] clears the rating. */
+    val pendingRating: Double? = null,
+    val pendingReview: String? = null,
+    @androidx.room.ColumnInfo(defaultValue = "0") val pendingReviewSpoilers: Boolean = false,
 )

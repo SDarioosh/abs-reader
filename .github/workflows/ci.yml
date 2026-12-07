@@ -22,6 +22,17 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Unit tests
         run: ./gradlew :app:testDebugUnitTest
+      # Room writes each new database version's schema here; keep it to commit alongside the change.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: room-schemas
+          path: app/schemas
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: test-reports
+          path: app/build/reports/tests
       # Sign with the same key on every run so a new APK installs over the previous one.
       - name: Restore signing key
         env:

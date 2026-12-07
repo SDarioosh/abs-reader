@@ -4,11 +4,16 @@ import com.absreader.data.db.AnnotationDao
 import com.absreader.data.db.AnnotationEntity
 import com.absreader.data.db.AnnotationType
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
-class AnnotationRepository @Inject constructor(private val dao: AnnotationDao) {
+class AnnotationRepository @Inject constructor(
+    private val dao: AnnotationDao,
+    private val trackerCredentials: com.absreader.trackers.TrackerCredentials,
+    private val trackerSync: com.absreader.trackers.TrackerSyncScheduler,
+) {
     fun observe(accountId: String, itemId: String): Flow<List<AnnotationEntity>> = dao.observe(accountId, itemId)
 
     suspend fun getAll(accountId: String, itemId: String) = dao.getAll(accountId, itemId)
@@ -27,19 +32,52 @@ class AnnotationRepository @Inject constructor(private val dao: AnnotationDao) {
         note: String? = null,
     ): Long {
         val now = System.currentTimeMillis()
-        return dao.insert(
+        // "Always" posts new highlights to the Hardcover journal (once the book is matched there).
+        val post = type == AnnotationType.Highlight &&
+            trackerCredentials.journalMode.first() == com.absreader.trackers.hardcover.JournalMode.Always &&
+            !(text.isNullOrBlank() && note.isNullOrBlank())
+        val id = dao.insert(
             AnnotationEntity(
                 accountId = accountId, itemId = itemId, type = type, locatorJson = locatorJson,
                 color = color, note = note, text = text, chapter = chapter, progression = progression,
-                createdAt = now, updatedAt = now,
+                createdAt = now, updatedAt = now, journalPending = post,
             )
         )
+        if (post) trackerSync.schedule(delaySeconds = 5)
+        return id
     }
 
-    suspend fun update(annotation: AnnotationEntity) =
-        dao.update(annotation.copy(updatedAt = System.currentTimeMillis()))
+    suspend fun update(annotation: AnnotationEntity) {
+        val before = dao.get(annotation.id)
+        // A posted highlight whose words changed is updated on Hardcover too.
+        val changed = before != null && before.journalId != null && (before.note != annotation.note || before.text != annotation.text)
+        dao.update(
+            annotation.copy(
+                updatedAt = System.currentTimeMillis(),
+                journalId = before?.journalId ?: annotation.journalId,
+                journalPending = (before?.journalPending ?: annotation.journalPending) || changed,
+            )
+        )
+        if (changed) trackerSync.schedule(delaySeconds = 5)
+    }
 
-    suspend fun delete(id: Long) = dao.delete(id)
+    /** Queues one highlight for the Hardcover journal. */
+    suspend fun postToJournal(id: Long) {
+        val a = dao.get(id) ?: return
+        if (a.type != AnnotationType.Highlight) return
+        dao.update(a.copy(journalPending = true))
+        trackerSync.schedule(delaySeconds = 0)
+    }
+
+    suspend fun delete(id: Long) {
+        val journalId = dao.get(id)?.journalId
+        dao.delete(id)
+        // Take it off Hardcover too.
+        if (journalId != null) {
+            trackerCredentials.updateJournalDeletes { it + journalId }
+            trackerSync.schedule(delaySeconds = 5)
+        }
+    }
 
     /** Returns how many annotations were added. */
     suspend fun import(accountId: String, itemId: String, content: String): Int {

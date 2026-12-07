@@ -2,6 +2,7 @@ package com.absreader.feature.settings
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.selection.selectable
@@ -35,6 +36,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
@@ -87,6 +89,18 @@ class SettingsViewModel @Inject constructor(
     val autoMatch = trackerCredentials.autoMatch.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
 
     fun setAutoMatch(enabled: Boolean) = viewModelScope.launch { trackerCredentials.setAutoMatch(enabled) }
+
+    val askRating = trackerCredentials.askRatingOnFinish.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+    fun setAskRating(enabled: Boolean) = viewModelScope.launch { trackerCredentials.setAskRatingOnFinish(enabled) }
+
+    val journalMode = trackerCredentials.journalMode
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), com.absreader.trackers.hardcover.JournalMode.Off)
+    fun setJournalMode(mode: com.absreader.trackers.hardcover.JournalMode) = viewModelScope.launch { trackerCredentials.setJournalMode(mode) }
+
+    val journalPrivacy = trackerCredentials.journalPrivacy
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), com.absreader.trackers.hardcover.JournalPrivacy.Private)
+    fun setJournalPrivacy(privacy: com.absreader.trackers.hardcover.JournalPrivacy) =
+        viewModelScope.launch { trackerCredentials.setJournalPrivacy(privacy) }
 
     fun connectHardcover(context: android.content.Context) = viewModelScope.launch {
         val uri = hardcoverAuth.startSignIn()
@@ -326,6 +340,9 @@ fun SettingsScreen(
                     headlineContent = { Text("Update trackers now") },
                     modifier = Modifier.clickable { viewModel.syncTrackersNow() },
                 )
+            }
+            if (trackerRows.any { it.connected && it.id == com.absreader.trackers.TrackerId.Hardcover }) {
+                HardcoverSettings(viewModel)
             }
             HorizontalDivider()
 
@@ -579,4 +596,84 @@ private fun LibraryOption(label: String, selected: Boolean, onClick: () -> Unit)
         androidx.compose.material3.RadioButton(selected = selected, onClick = null)
         Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(start = 12.dp))
     }
+}
+
+@Composable
+private fun HardcoverSettings(viewModel: SettingsViewModel) {
+    val askRating by viewModel.askRating.collectAsStateWithLifecycle()
+    val journalMode by viewModel.journalMode.collectAsStateWithLifecycle()
+    val journalPrivacy by viewModel.journalPrivacy.collectAsStateWithLifecycle()
+    var pickMode by remember { mutableStateOf(false) }
+    var pickPrivacy by remember { mutableStateOf(false) }
+    ListItem(
+        headlineContent = { Text("Rate books when you finish") },
+        supportingContent = { Text("At the end of a book, offer to mark it finished and rate or review it on Hardcover.") },
+        trailingContent = { Switch(checked = askRating, onCheckedChange = viewModel::setAskRating) },
+    )
+    ListItem(
+        headlineContent = { Text("Post highlights to Hardcover") },
+        supportingContent = {
+            Text("${journalMode.label}. Highlights and notes go to your Hardcover reading journal as quotes and notes.")
+        },
+        modifier = Modifier.clickable { pickMode = true },
+    )
+    if (journalMode != com.absreader.trackers.hardcover.JournalMode.Off) {
+        ListItem(
+            headlineContent = { Text("Who sees journal entries") },
+            supportingContent = { Text(journalPrivacy.label) },
+            modifier = Modifier.clickable { pickPrivacy = true },
+        )
+    }
+    if (pickMode) {
+        ChoiceDialog(
+            title = "Post highlights to Hardcover",
+            options = com.absreader.trackers.hardcover.JournalMode.entries.toList(),
+            selected = journalMode,
+            label = { it.label },
+            onPick = { viewModel.setJournalMode(it); pickMode = false },
+            onDismiss = { pickMode = false },
+        )
+    }
+    if (pickPrivacy) {
+        ChoiceDialog(
+            title = "Who sees journal entries",
+            options = com.absreader.trackers.hardcover.JournalPrivacy.entries.toList(),
+            selected = journalPrivacy,
+            label = { it.label },
+            onPick = { viewModel.setJournalPrivacy(it); pickPrivacy = false },
+            onDismiss = { pickPrivacy = false },
+        )
+    }
+}
+
+@Composable
+private fun <T> ChoiceDialog(
+    title: String,
+    options: List<T>,
+    selected: T,
+    label: (T) -> String,
+    onPick: (T) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column {
+                options.forEach { option ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { onPick(option) }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        androidx.compose.material3.RadioButton(selected = option == selected, onClick = { onPick(option) })
+                        Text(label(option))
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }

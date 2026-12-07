@@ -62,10 +62,12 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -96,6 +98,9 @@ class BookDetailViewModel @Inject constructor(
     private val sessions: com.absreader.data.db.ReadingSessionDao,
     private val trackers: com.absreader.trackers.TrackerRepository,
     private val trackerSync: com.absreader.trackers.TrackerSyncScheduler,
+    private val hardcoverService: com.absreader.trackers.hardcover.HardcoverService,
+    private val trackerCredentials: com.absreader.trackers.TrackerCredentials,
+    private val annotationDao: com.absreader.data.db.AnnotationDao,
 ) : ViewModel() {
 
     private val remote = MutableStateFlow<Triple<Boolean, String?, AbsLibraryItem?>>(Triple(true, null, null))
@@ -136,6 +141,134 @@ class BookDetailViewModel @Inject constructor(
 
     fun syncTrackers() = trackerSync.schedule(delaySeconds = 0, force = true)
 
+    // --- Hardcover ---------------------------------------------------------------------------
+
+    private val _hardcover = MutableStateFlow(HardcoverPanelState())
+    val hardcover: StateFlow<HardcoverPanelState> = _hardcover
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val messages: SharedFlow<String> = _messages
+    private var hardcoverBookId: String? = null
+
+    /** The rating dialog, opened from the panel or after "Mark as finished". */
+    private val _rateDialog = MutableStateFlow<Boolean?>(null)
+    /** Non-null while the dialog is open; true when it also marks the book finished. */
+    val rateDialog: StateFlow<Boolean?> = _rateDialog
+
+    /** Highlights already on (and waiting for) the Hardcover journal. */
+    val journalCounts: StateFlow<Pair<Int, Int>> = itemId.flatMapLatest { id ->
+        val account = accounts.activeAccount.value
+        if (id == null || account == null) flowOf(0 to 0)
+        else combine(annotationDao.observeJournalPosted(account.id, id), annotationDao.observeJournalPending(account.id, id)) { a, b -> a to b }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0 to 0)
+
+    private fun hardcoverLink() = trackerUi.value.firstOrNull { it.id == com.absreader.trackers.TrackerId.Hardcover }?.link
+
+    /** Loads catalog details, your entry and your lists for the matched book. Each part fails on its own. */
+    fun refreshHardcover(force: Boolean = false) {
+        val link = hardcoverLink() ?: run { _hardcover.value = HardcoverPanelState(); hardcoverBookId = null; return }
+        if (!force && hardcoverBookId == link.remoteBookId) return
+        hardcoverBookId = link.remoteBookId
+        val bookId = link.remoteBookId.toIntOrNull() ?: return
+        _hardcover.value = HardcoverPanelState(loading = true)
+        viewModelScope.launch {
+            val details = runCatching { hardcoverService.details(bookId) }
+            val entry = runCatching { hardcoverService.entry(bookId) }
+            val lists = runCatching { hardcoverService.listsFor(bookId) }
+            listOf(details, entry, lists).forEach { r -> r.exceptionOrNull()?.let { if (it is CancellationException) throw it } }
+            _hardcover.value = HardcoverPanelState(
+                loading = false,
+                details = details.getOrNull(),
+                entry = entry.getOrNull(),
+                entryLoaded = entry.isSuccess,
+                lists = lists.getOrNull(),
+                error = (entry.exceptionOrNull() ?: details.exceptionOrNull())?.message,
+                listsError = lists.exceptionOrNull()?.message,
+            )
+        }
+    }
+
+    fun setHardcoverStatus(statusId: Int) {
+        val link = hardcoverLink() ?: return
+        val bookId = link.remoteBookId.toIntOrNull() ?: return
+        viewModelScope.launch {
+            try {
+                hardcoverService.setStatus(bookId, link.editionId?.toIntOrNull(), statusId)
+                hardcoverService.invalidateStats()
+                _hardcover.value = _hardcover.value.copy(entry = runCatching { hardcoverService.entry(bookId) }.getOrNull(), entryLoaded = true)
+                _messages.tryEmit(if (statusId == com.absreader.trackers.hardcover.HardcoverStatus.WANT_TO_READ) "Added to Want to Read" else "Updated on Hardcover")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _messages.tryEmit(e.message ?: "Couldn't update Hardcover.")
+            }
+        }
+    }
+
+    fun openRateDialog(markFinished: Boolean = false) {
+        _rateDialog.value = markFinished
+    }
+
+    fun answerRateDialog(confirmed: Boolean, rating: Double?, review: String?, spoilers: Boolean) {
+        val markFinished = _rateDialog.value ?: return
+        _rateDialog.value = null
+        if (!confirmed) return
+        val account = accounts.activeAccount.value ?: return
+        val id = itemId.value ?: return
+        viewModelScope.launch {
+            if (markFinished) progress.setFinished(account.id, id, true)
+            val had = _hardcover.value.entry?.rating
+            if (rating == null && review == null && had == null) return@launch
+            if (trackers.rate(account.id, id, rating, review, spoilers)) {
+                // Show it right away; the sync sends it (now, or once online).
+                _hardcover.value.entry?.let { e ->
+                    _hardcover.value = _hardcover.value.copy(
+                        entry = e.copy(rating = rating, review = review ?: e.review, reviewHasSpoilers = if (review != null) spoilers else e.reviewHasSpoilers),
+                    )
+                }
+                _messages.tryEmit("Rating saved to Hardcover")
+            }
+        }
+    }
+
+    fun setOnList(list: com.absreader.trackers.hardcover.HardcoverList, on: Boolean) {
+        val link = hardcoverLink() ?: return
+        val bookId = link.remoteBookId.toIntOrNull() ?: return
+        val current = _hardcover.value.lists ?: return
+        viewModelScope.launch {
+            try {
+                val ids = if (on) {
+                    val entryId = hardcoverService.addToList(list.id, bookId, link.editionId?.toIntOrNull())
+                    current.listBookIds + (list.id to (entryId ?: 0))
+                } else {
+                    current.listBookIds[list.id]?.let { hardcoverService.removeFromList(it) }
+                    current.listBookIds - list.id
+                }
+                _hardcover.value = _hardcover.value.copy(lists = current.copy(listBookIds = ids))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _messages.tryEmit(e.message ?: "Couldn't update the list.")
+            }
+        }
+    }
+
+    /** Hardcover already says it's read: mark it here without asking for a rating again. */
+    fun setFinishedLocally() {
+        val account = accounts.activeAccount.value ?: return
+        val id = itemId.value ?: return
+        viewModelScope.launch { progress.setFinished(account.id, id, true) }
+    }
+
+    fun postHighlights() {
+        val account = accounts.activeAccount.value ?: return
+        val id = itemId.value ?: return
+        viewModelScope.launch {
+            val n = trackers.postHighlightsToJournal(account.id, id)
+            _messages.tryEmit(if (n == 0) "No new highlights to post" else "Posting $n highlights to your Hardcover journal")
+        }
+    }
+
+
     // Combined with the account: right after a cold start it may not have loaded yet.
     val state: StateFlow<BookDetailState> = combine(itemId, accounts.activeAccount) { id, account -> id to account }.flatMapLatest { (id, account) ->
         if (id == null || account == null) return@flatMapLatest flowOf(BookDetailState())
@@ -154,6 +287,11 @@ class BookDetailViewModel @Inject constructor(
         if (itemId.value == id) return
         itemId.value = id
         viewModelScope.launch { connectedTrackers.value = trackers.connected().map { it.id } }
+        viewModelScope.launch {
+            trackerUi.map { list -> list.firstOrNull { it.id == com.absreader.trackers.TrackerId.Hardcover }?.link?.remoteBookId }
+                .distinctUntilChanged()
+                .collect { refreshHardcover() }
+        }
         viewModelScope.launch {
             val (account, client) = accounts.activeClient() ?: return@launch
             // Show "Download" rather than a broken "Read" if the file was deleted outside the app.
@@ -223,7 +361,14 @@ class BookDetailViewModel @Inject constructor(
     fun setFinished(finished: Boolean) {
         val account = accounts.activeAccount.value ?: return
         val id = itemId.value ?: return
-        viewModelScope.launch { progress.setFinished(account.id, id, finished) }
+        viewModelScope.launch {
+            // Finishing a book on Hardcover offers the rating dialog (which marks it finished).
+            if (finished && hardcoverLink() != null && trackerCredentials.askRatingOnFinish.first()) {
+                openRateDialog(markFinished = true)
+            } else {
+                progress.setFinished(account.id, id, finished)
+            }
+        }
     }
 }
 
@@ -241,6 +386,21 @@ fun BookDetailScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     var menu by remember { mutableStateOf(false) }
     var confirmUnread by remember { mutableStateOf(false) }
+    val snackbar = remember { androidx.compose.material3.SnackbarHostState() }
+    LaunchedEffect(Unit) { viewModel.messages.collect { snackbar.showSnackbar(it) } }
+    val rateDialog by viewModel.rateDialog.collectAsStateWithLifecycle()
+    val hardcover by viewModel.hardcover.collectAsStateWithLifecycle()
+    rateDialog?.let { markFinished ->
+        com.absreader.feature.hardcover.RateBookDialog(
+            title = state.title.ifBlank { "this book" },
+            initialRating = hardcover.entry?.rating,
+            initialReview = hardcover.entry?.review,
+            initialSpoilers = hardcover.entry?.reviewHasSpoilers == true,
+            markFinished = markFinished,
+            onConfirm = { rating, review, spoilers -> viewModel.answerRateDialog(true, rating, review, spoilers) },
+            onDismiss = { viewModel.answerRateDialog(false, null, null, false) },
+        )
+    }
     if (confirmUnread) {
         com.absreader.ui.components.MarkUnreadDialog(
             state.title.ifBlank { "this book" },
@@ -250,6 +410,7 @@ fun BookDetailScreen(
     }
 
     Scaffold(
+        snackbarHost = { androidx.compose.material3.SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
                 title = {},
@@ -381,6 +542,23 @@ private fun DetailContent(
             onToggle = viewModel::toggleTracker,
             onSync = viewModel::syncTrackers,
         )
+        if (trackerUi.any { it.id == com.absreader.trackers.TrackerId.Hardcover && it.link != null }) {
+            val hardcover by viewModel.hardcover.collectAsStateWithLifecycle()
+            val journal by viewModel.journalCounts.collectAsStateWithLifecycle()
+            HardcoverPanel(
+                state = hardcover,
+                localFinished = state.progress?.isFinished == true,
+                hasAbsDescription = !(metadata?.description ?: state.cached?.description).isNullOrBlank(),
+                journalPosted = journal.first,
+                journalPending = journal.second,
+                onWantToRead = { viewModel.setHardcoverStatus(com.absreader.trackers.hardcover.HardcoverStatus.WANT_TO_READ) },
+                onRate = { viewModel.openRateDialog() },
+                onMarkFinishedHere = { viewModel.setFinishedLocally() },
+                onSetList = viewModel::setOnList,
+                onPostHighlights = viewModel::postHighlights,
+                onRetry = { viewModel.refreshHardcover(force = true) },
+            )
+        }
     }
 }
 

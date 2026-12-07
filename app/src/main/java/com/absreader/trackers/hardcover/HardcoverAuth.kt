@@ -181,8 +181,12 @@ class HardcoverAuth @Inject constructor(
         const val REVOKE = "https://api.hardcover.app/oauth2/revoke"
         const val ISSUER = "https://api.hardcover.app"
         const val REDIRECT_URI = "absreader://oauth/hardcover"
-        /** Profile, catalog lookups, and reading/updating the user's own library. */
-        const val SCOPES = "read:me:content read:catalog read:library write:library"
+        /**
+         * Profile, catalog lookups, the user's library (shelves, ratings, reads, journal), reviews,
+         * lists and goals. Names are from Hardcover's published `scopes_supported`.
+         */
+        const val SCOPES = "read:me read:me:content read:catalog read:library write:library write:reviews " +
+            "read:journal read:lists write:lists read:goals"
 
         private val random = SecureRandom()
 

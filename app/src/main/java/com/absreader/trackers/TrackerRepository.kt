@@ -4,7 +4,13 @@ import com.absreader.data.db.BookDao
 import com.absreader.data.db.ProgressDao
 import com.absreader.data.db.TrackerLinkDao
 import com.absreader.data.db.TrackerLinkEntity
+import com.absreader.data.db.AnnotationDao
+import com.absreader.trackers.hardcover.HardcoverService
+import com.absreader.trackers.hardcover.HardcoverStatus
 import com.absreader.trackers.hardcover.HardcoverTracker
+import com.absreader.trackers.hardcover.JournalEntry
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -19,6 +25,11 @@ class TrackerRepository internal constructor(
     private val progress: ProgressDao,
     private val credentials: TrackerCredentials,
     private val scheduler: TrackerSyncScheduler,
+    /** Hardcover extras (ratings, journal); null in tests that only exercise progress sync. */
+    private val hardcoverService: HardcoverService? = null,
+    private val annotations: AnnotationDao? = null,
+    /** Pause between journal posts, to stay well inside Hardcover's rate limit. */
+    private val journalSpacingMs: Long = 1_100,
 ) {
     @Inject constructor(
         hardcover: HardcoverTracker,
@@ -27,7 +38,44 @@ class TrackerRepository internal constructor(
         progress: ProgressDao,
         credentials: TrackerCredentials,
         scheduler: TrackerSyncScheduler,
-    ) : this(listOf(hardcover), links, books, progress, credentials, scheduler)
+        hardcoverService: HardcoverService,
+        annotations: AnnotationDao,
+    ) : this(listOf(hardcover), links, books, progress, credentials, scheduler, hardcoverService, annotations)
+
+    fun observeLink(accountId: String, itemId: String, tracker: TrackerId): Flow<TrackerLinkEntity?> =
+        links.observe(accountId, itemId).map { list -> list.firstOrNull { it.tracker == tracker.name } }
+
+    suspend fun link(accountId: String, itemId: String, tracker: TrackerId): TrackerLinkEntity? =
+        links.get(accountId, itemId, tracker.name)
+
+    /** The local book linked to a Hardcover book, if any. */
+    suspend fun linkedItem(accountId: String, tracker: TrackerId, remoteBookId: String): TrackerLinkEntity? =
+        links.findByRemote(accountId, tracker.name, remoteBookId)
+
+    /**
+     * Queues a rating (null clears it) and review for the book's Hardcover entry; sent with the next
+     * sync, so it works offline. Returns false if the book isn't matched on Hardcover.
+     */
+    suspend fun rate(accountId: String, itemId: String, rating: Double?, review: String?, spoilers: Boolean): Boolean {
+        val link = links.get(accountId, itemId, TrackerId.Hardcover.name) ?: return false
+        links.upsert(
+            link.copy(
+                ratingPending = true,
+                pendingRating = rating,
+                pendingReview = review?.trim()?.takeIf { it.isNotEmpty() },
+                pendingReviewSpoilers = spoilers,
+            )
+        )
+        scheduler.schedule(delaySeconds = 0)
+        return true
+    }
+
+    /** Queues all of the book's highlights that aren't on Hardcover yet. Returns how many. */
+    suspend fun postHighlightsToJournal(accountId: String, itemId: String): Int {
+        val count = annotations?.markJournalPending(accountId, itemId) ?: 0
+        if (count > 0) scheduler.schedule(delaySeconds = 0)
+        return count
+    }
 
     /** Removes links and the stored session left over from the retired Goodreads tracker. */
     suspend fun removeRetiredTrackers() {
@@ -144,6 +192,117 @@ class TrackerRepository internal constructor(
                 links.upsert(link.copy(lastError = e.message ?: "Sync failed."))
             }
         }
+        hardcoverService?.let { service ->
+            if (TrackerId.Hardcover.name in connected) {
+                if (pushRatings(service)) retry = true
+                if (pushJournal(service)) retry = true
+            }
+        }
         return retry
+    }
+
+    /** Sends queued ratings and reviews. Returns true if something should be retried later. */
+    private suspend fun pushRatings(service: HardcoverService): Boolean {
+        var retry = false
+        for (link in links.getRatingPending()) {
+            val bookId = link.remoteBookId.toIntOrNull() ?: continue
+            try {
+                val userBookId = link.userBookId?.toIntOrNull()
+                    ?: service.entry(bookId)?.userBookId
+                    // Rating a book that isn't on any shelf yet: it was read.
+                    ?: service.setStatus(bookId, link.editionId?.toIntOrNull(), HardcoverStatus.READ)
+                service.rate(userBookId, link.pendingRating, link.pendingReview, link.pendingReviewSpoilers)
+                service.invalidateStats()
+                // Clear only what was sent: a newer rating queued meanwhile stays pending.
+                val now = links.get(link.accountId, link.itemId, link.tracker) ?: continue
+                val unchanged = now.pendingRating == link.pendingRating && now.pendingReview == link.pendingReview &&
+                    now.pendingReviewSpoilers == link.pendingReviewSpoilers
+                links.upsert(
+                    now.copy(
+                        userBookId = userBookId.toString(),
+                        ratingPending = !unchanged,
+                        lastError = null,
+                        lastSyncedAt = System.currentTimeMillis(),
+                    )
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: TrackerException.Network) {
+                retry = true
+            } catch (e: TrackerException.RateLimited) {
+                retry = true
+            } catch (e: Exception) {
+                // Leave it queued (a missing permission can be fixed by reconnecting) and say why.
+                links.upsert(link.copy(lastError = "Rating not sent: " + (e.message ?: "failed")))
+            }
+        }
+        return retry
+    }
+
+    /**
+     * Posts queued highlights to the reading journal, updates edited ones and deletes those removed
+     * here, a few at a time. Returns true if something should be retried later.
+     */
+    private suspend fun pushJournal(service: HardcoverService): Boolean {
+        val dao = annotations ?: return false
+        val privacy = credentials.journalPrivacy.first()
+        var sent = 0
+        for (journalId in credentials.journalDeletes()) {
+            if (sent >= JOURNAL_BATCH) return true
+            try {
+                service.deleteJournal(journalId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: TrackerException.Network) {
+                return true
+            } catch (e: TrackerException.RateLimited) {
+                return true
+            } catch (_: Exception) {
+                // Already gone on Hardcover, or not ours to delete: nothing more to do.
+            }
+            credentials.updateJournalDeletes { it - journalId }
+            sent++
+            delay(journalSpacingMs)
+        }
+        val linkCache = HashMap<String, TrackerLinkEntity?>()
+        for (a in dao.getJournalPending()) {
+            if (sent >= JOURNAL_BATCH) return true
+            val link = linkCache.getOrPut("${a.accountId}|${a.itemId}") { links.get(a.accountId, a.itemId, TrackerId.Hardcover.name) }
+                ?: continue // posted once the book is matched
+            val bookId = link.remoteBookId.toIntOrNull() ?: continue
+            val entry = JournalEntry.of(a.text, a.note)
+            if (entry == null) {
+                dao.clearJournalPending(a.id)
+                continue
+            }
+            try {
+                val journalId = a.journalId
+                if (journalId != null) {
+                    service.updateJournal(journalId, entry, privacy)
+                    dao.markJournalPosted(a.id, a.updatedAt, journalId)
+                } else {
+                    val id = service.postJournal(bookId, link.editionId?.toIntOrNull(), entry, privacy)
+                    dao.markJournalPosted(a.id, a.updatedAt, id)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: TrackerException.Network) {
+                return true
+            } catch (e: TrackerException.RateLimited) {
+                return true
+            } catch (e: Exception) {
+                // Stop here: the same problem (say, a missing permission) would fail every entry.
+                links.upsert(link.copy(lastError = "Journal not updated: " + (e.message ?: "failed")))
+                return false
+            }
+            sent++
+            delay(journalSpacingMs)
+        }
+        return false
+    }
+
+    private companion object {
+        /** Journal requests per sync run; the rest go in the next run. */
+        const val JOURNAL_BATCH = 40
     }
 }

@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import org.readium.r2.shared.publication.services.search.search
 import kotlinx.coroutines.flow.SharingStarted
@@ -63,6 +64,8 @@ class ReaderViewModel @Inject constructor(
     private val dictionary: com.absreader.lookup.DictionaryClient,
     private val liveSync: com.absreader.sync.LiveSyncManager,
     private val trackers: com.absreader.trackers.TrackerRepository,
+    private val trackerCredentials: com.absreader.trackers.TrackerCredentials,
+    private val hardcover: com.absreader.trackers.hardcover.HardcoverService,
 ) : ViewModel() {
     private val itemId: String = checkNotNull(savedState[ReaderActivity.EXTRA_ITEM_ID])
 
@@ -154,6 +157,64 @@ class ReaderViewModel @Inject constructor(
                 color = color,
             )
             if (openEditor) _editing.value = id
+            // "Ask each time": offer to post it to the Hardcover journal.
+            if (trackerCredentials.journalMode.first() == com.absreader.trackers.hardcover.JournalMode.Ask &&
+                hardcoverLink(session) != null
+            ) {
+                _journalOffer.value = id
+            }
+        }
+    }
+
+    // --- Hardcover ------------------------------------------------------------------------
+
+    /** A highlight just made, offered for the Hardcover journal. */
+    private val _journalOffer = MutableStateFlow<Long?>(null)
+    val journalOffer: StateFlow<Long?> = _journalOffer.asStateFlow()
+
+    fun answerJournalOffer(post: Boolean) {
+        val id = _journalOffer.value ?: return
+        _journalOffer.value = null
+        if (post) viewModelScope.launch { annotationRepo.postToJournal(id) }
+    }
+
+    /** The rating sheet shown on finishing a book, prefilled from Hardcover when online. */
+    private val _finishPrompt = MutableStateFlow<FinishPrompt?>(null)
+    val finishPrompt: StateFlow<FinishPrompt?> = _finishPrompt.asStateFlow()
+    private var promptedAtEnd = false
+
+    private suspend fun hardcoverLink(session: ReaderSession) =
+        trackers.link(session.accountId, session.itemId, com.absreader.trackers.TrackerId.Hardcover)
+            ?.takeIf { hardcover.isConnected() }
+
+    /** Shows the rating sheet if the book is on Hardcover and the user wants to be asked. */
+    private fun offerRating(markFinished: Boolean) {
+        val session = ready ?: return
+        viewModelScope.launch {
+            if (!trackerCredentials.askRatingOnFinish.first()) return@launch
+            val link = hardcoverLink(session) ?: return@launch
+            _finishPrompt.value = FinishPrompt(markFinished)
+            // Prefill what's already on Hardcover; offline the sheet just starts empty.
+            val entry = link.remoteBookId.toIntOrNull()?.let { id ->
+                withTimeoutOrNull(5_000) { runCatching { hardcover.entry(id) }.getOrNull() }
+            } ?: return@launch
+            _finishPrompt.value = _finishPrompt.value?.copy(
+                rating = entry.rating, review = entry.review, spoilers = entry.reviewHasSpoilers, loadedAt = System.currentTimeMillis(),
+            )
+        }
+    }
+
+    fun answerFinishPrompt(confirmed: Boolean, rating: Double?, review: String?, spoilers: Boolean) {
+        val prompt = _finishPrompt.value ?: return
+        _finishPrompt.value = null
+        val session = ready ?: return
+        if (!confirmed) return
+        viewModelScope.launch {
+            if (prompt.markFinished) progress.setFinished(session.accountId, session.itemId, true)
+            // Empty stars and no review: finished, but nothing to rate.
+            if (rating != null || review != null || prompt.rating != null) {
+                trackers.rate(session.accountId, session.itemId, rating, review, spoilers)
+            }
         }
     }
 
@@ -396,6 +457,12 @@ class ReaderViewModel @Inject constructor(
         val atEnd = session.positions.lastOrNull()?.let { last ->
             locator.locations.position != null && locator.locations.position == last.locations.position
         } == true
+        if (atEnd && !promptedAtEnd) {
+            promptedAtEnd = true
+            viewModelScope.launch {
+                if (progress.get(session.accountId, session.itemId)?.isFinished != true) offerRating(markFinished = true)
+            }
+        }
         viewModelScope.launch {
             progress.saveLocal(
                 session.accountId, session.itemId,
@@ -409,6 +476,7 @@ class ReaderViewModel @Inject constructor(
     fun setFinished(finished: Boolean) {
         val session = (state.value as? ReaderState.Ready)?.session ?: return
         viewModelScope.launch { progress.setFinished(session.accountId, session.itemId, finished) }
+        if (finished) offerRating(markFinished = false)
     }
 
     fun updateSettings(transform: (ReaderSettings) -> ReaderSettings) {
@@ -430,6 +498,15 @@ class ReaderViewModel @Inject constructor(
 }
 
 data class RemoteJump(val locator: Locator, val progress: Double)
+
+/** The "finished?" sheet. [loadedAt] changes when Hardcover's current rating arrives, to refill the sheet. */
+data class FinishPrompt(
+    val markFinished: Boolean,
+    val rating: Double? = null,
+    val review: String? = null,
+    val spoilers: Boolean = false,
+    val loadedAt: Long = 0,
+)
 
 data class SearchState(
     val query: String = "",
