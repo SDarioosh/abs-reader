@@ -16,8 +16,11 @@ data class TrackerBook(
 
 enum class ReadingStatus { WantToRead, Reading, Read }
 
-/** What a push left behind on the tracker, stored on the link for the next push. */
-data class PushResult(val userBookId: String? = null, val readId: String? = null)
+/**
+ * What a push left behind on the tracker, stored on the link for the next push. Passed back in,
+ * [status] is the status the last push sent (null if the book was never pushed).
+ */
+data class PushResult(val userBookId: String? = null, val readId: String? = null, val status: ReadingStatus? = null)
 
 sealed class TrackerException(message: String, cause: Throwable? = null) : Exception(message, cause) {
     /** The user needs to connect (or reconnect) the tracker. */

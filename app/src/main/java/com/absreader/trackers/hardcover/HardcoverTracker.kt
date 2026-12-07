@@ -130,6 +130,10 @@ class HardcoverTracker @Inject constructor(
         val editionId = book.editionId?.toIntOrNull()
 
         var entry = findUserBook(userId, bookId)
+        // Whether the book was being read before this push: on Hardcover, or here (this app pushed it
+        // unfinished before). A book whose first push is already Read was finished at some unknown time.
+        val wasReading = entry?.statusId == HardcoverStatus.CURRENTLY_READING || entry?.readId != null ||
+            (previous.status != null && previous.status != ReadingStatus.Read)
         // Peeking at a book already marked Read shouldn't start a re-read on Hardcover.
         if (entry?.statusId == HardcoverStatus.READ && status == ReadingStatus.Reading && progress < 0.02) {
             return PushResult(userBookId = entry.id.toString(), readId = previous.readId)
@@ -158,7 +162,7 @@ class HardcoverTracker @Inject constructor(
         }
         val current = entry
         if (status == ReadingStatus.Read) {
-            finishRead(current.id, editionId, book.pages)
+            finishRead(current, wasReading, editionId, current.readPages ?: book.pages)
             return PushResult(userBookId = current.id.toString(), readId = null)
         }
 
@@ -196,31 +200,34 @@ class HardcoverTracker @Inject constructor(
     }
 
     /**
-     * Gives the latest read a finish date, so Hardcover's history and yearly stats count it. A read
-     * Hardcover already closed is left alone; a book marked Read without any read gets one.
+     * Gives the open read a finish date, so Hardcover's history and yearly stats count it, keeping
+     * its start date. Without an open read, a book that was being read gets a read finished today,
+     * unless Hardcover closed one itself today when the status changed. A book that wasn't being read
+     * (marked finished long ago, then matched) only gets the status: its dates aren't known.
      */
-    private suspend fun finishRead(userBookId: Int, editionId: Int?, pages: Int?) {
-        val today = LocalDate.now().toString()
-        val latest = (graphql(LATEST_READ, buildJsonObject { put("ub", userBookId) }).obj("user_book_reads") as? JsonArray)
-            ?.firstOrNull() as? JsonObject
-        val read = latest?.let { HardcoverParsing.read(it) }
-        when {
-            read != null && read.finishedAt != null -> Unit
-            read != null -> graphql(
+    private suspend fun finishRead(current: UserBook, wasReading: Boolean, editionId: Int?, pages: Int?) {
+        val today = LocalDate.now()
+        if (current.readId != null) {
+            graphql(
                 UPDATE_READ,
                 buildJsonObject {
-                    put("id", read.id)
-                    put("o", HardcoverParsing.finishedReadInput(today, read.startedAt, editionId, pages))
+                    put("id", current.readId)
+                    put("o", HardcoverParsing.finishedReadInput(today.toString(), current.readStartedAt, editionId, pages))
                 },
             ).mutationResult("update_user_book_read")
-            else -> graphql(
-                INSERT_READ,
-                buildJsonObject {
-                    put("ub", userBookId)
-                    put("o", HardcoverParsing.finishedReadInput(today, null, editionId, pages))
-                },
-            ).mutationResult("insert_user_book_read")
+            return
         }
+        if (!wasReading) return
+        val closedToday = graphql(READ_FINISHED_ON, buildJsonObject { put("ub", current.id); put("d", today.toString()) })
+            .obj("user_book_reads") as? JsonArray
+        if (!closedToday.isNullOrEmpty()) return
+        graphql(
+            INSERT_READ,
+            buildJsonObject {
+                put("ub", current.id)
+                put("o", HardcoverParsing.finishedReadInput(today.toString(), null, editionId, pages))
+            },
+        ).mutationResult("insert_user_book_read")
     }
 
     /**
@@ -236,7 +243,8 @@ class HardcoverTracker @Inject constructor(
         return userId
     }
 
-    private data class UserBook(val id: Int, val statusId: Int?, val readId: Int?, val readPages: Int?)
+    /** [readId] is the open (unfinished) read, if any. */
+    private data class UserBook(val id: Int, val statusId: Int?, val readId: Int?, val readPages: Int?, val readStartedAt: LocalDate? = null)
 
     private suspend fun findUserBook(userId: Int, bookId: Int): UserBook? {
         val data = graphql(
@@ -245,7 +253,7 @@ class HardcoverTracker @Inject constructor(
               user_books(where: {user_id: {_eq: ${'$'}u}, book_id: {_eq: ${'$'}b}}, limit: 1) {
                 id status_id
                 user_book_reads(where: {finished_at: {_is_null: true}}, order_by: {id: desc}, limit: 1) {
-                  id progress_pages edition { pages }
+                  id progress_pages started_at edition { pages }
                 }
               }
             }
@@ -259,6 +267,7 @@ class HardcoverTracker @Inject constructor(
             statusId = row.int("status_id"),
             readId = read?.int("id"),
             readPages = read?.obj("edition")?.let { it as? JsonObject }?.int("pages"),
+            readStartedAt = read?.str("started_at")?.let(HardcoverParsing::parseDate),
         )
     }
 
@@ -324,7 +333,7 @@ class HardcoverTracker @Inject constructor(
 
     companion object {
         private const val ME_QUERY = "query { me { id username } }"
-        private val LATEST_READ = """query LatestRead(${'$'}ub: Int!) { user_book_reads(where: {user_book_id: {_eq: ${'$'}ub}}, order_by: {id: desc}, limit: 1) { id started_at finished_at progress_pages } }"""
+        private val READ_FINISHED_ON = """query ReadFinishedOn(${'$'}ub: Int!, ${'$'}d: date!) { user_book_reads(where: {user_book_id: {_eq: ${'$'}ub}, finished_at: {_eq: ${'$'}d}}, limit: 1) { id } }"""
         private val UPDATE_READ = """mutation FinishRead(${'$'}id: Int!, ${'$'}o: DatesReadInput!) { update_user_book_read(id: ${'$'}id, object: ${'$'}o) { id error } }"""
         private val INSERT_READ = """mutation AddRead(${'$'}ub: Int!, ${'$'}o: DatesReadInput!) { insert_user_book_read(user_book_id: ${'$'}ub, user_book_read: ${'$'}o) { id error } }"""
         const val GRAPHQL = "https://api.hardcover.app/v1/graphql"

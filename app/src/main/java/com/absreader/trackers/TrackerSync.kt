@@ -31,6 +31,19 @@ class TrackerSyncScheduler @Inject constructor(@ApplicationContext private val c
         WorkManager.getInstance(context).enqueueUniqueWork(NAME, ExistingWorkPolicy.REPLACE, request)
     }
 
+    /**
+     * Runs another sync [delaySeconds] after the current one ends, without cancelling it (unlike
+     * [schedule], which replaces a running sync). For work left over from a full batch.
+     */
+    fun scheduleFollowUp(delaySeconds: Long) {
+        val request = OneTimeWorkRequestBuilder<TrackerSyncWorker>()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setInitialDelay(delaySeconds, TimeUnit.SECONDS)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 2, TimeUnit.MINUTES)
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+    }
+
     private companion object {
         const val NAME = "tracker-sync"
     }

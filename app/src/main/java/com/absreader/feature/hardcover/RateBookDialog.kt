@@ -21,9 +21,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -82,6 +83,10 @@ fun StarPicker(rating: Double?, onChange: (Double?) -> Unit) {
 /**
  * Rating and review for Hardcover. [markFinished] shows the "reached the end" wording, where
  * confirming also marks the book finished.
+ *
+ * The initial values may arrive after the dialog opens (Hardcover is slow or offline): they fill it
+ * in only until the user changes something. [onConfirm] gets what changed compared with what the
+ * dialog showed, or null when nothing did, so untouched stars never clear a rating.
  */
 @Composable
 fun RateBookDialog(
@@ -90,12 +95,23 @@ fun RateBookDialog(
     initialReview: String?,
     initialSpoilers: Boolean,
     markFinished: Boolean,
-    onConfirm: (rating: Double?, review: String?, spoilers: Boolean) -> Unit,
+    onConfirm: (com.absreader.trackers.hardcover.RatingUpdate?) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var rating by remember { mutableStateOf(initialRating) }
-    var review by remember { mutableStateOf(initialReview.orEmpty()) }
-    var spoilers by remember { mutableStateOf(initialSpoilers) }
+    // Saveable, so rotating the screen keeps what was typed.
+    var touched by rememberSaveable { mutableStateOf(false) }
+    var shownRating by rememberSaveable { mutableStateOf(initialRating) }
+    var shownReview by rememberSaveable { mutableStateOf(initialReview.orEmpty()) }
+    var shownSpoilers by rememberSaveable { mutableStateOf(initialSpoilers) }
+    var rating by rememberSaveable { mutableStateOf(initialRating) }
+    var review by rememberSaveable { mutableStateOf(initialReview.orEmpty()) }
+    var spoilers by rememberSaveable { mutableStateOf(initialSpoilers) }
+    LaunchedEffect(initialRating, initialReview, initialSpoilers) {
+        if (touched) return@LaunchedEffect
+        shownRating = initialRating; rating = initialRating
+        shownReview = initialReview.orEmpty(); review = initialReview.orEmpty()
+        shownSpoilers = initialSpoilers; spoilers = initialSpoilers
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (markFinished) "Finished $title?" else "Rate $title") },
@@ -107,25 +123,29 @@ fun RateBookDialog(
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    StarPicker(rating) { rating = it }
-                    if (rating != null) TextButton(onClick = { rating = null }) { Text("Clear") }
+                    StarPicker(rating) { rating = it; touched = true }
+                    if (rating != null) TextButton(onClick = { rating = null; touched = true }) { Text("Clear") }
                 }
                 OutlinedTextField(
                     value = review,
-                    onValueChange = { review = it },
+                    onValueChange = { review = it; touched = true },
                     label = { Text("Review (optional)") },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
                 )
                 if (review.isNotBlank()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = spoilers, onCheckedChange = { spoilers = it })
+                        Checkbox(checked = spoilers, onCheckedChange = { spoilers = it; touched = true })
                         Text("Contains spoilers")
                     }
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(rating, review.takeIf { it.isNotBlank() }, spoilers) }) {
+            TextButton(onClick = {
+                onConfirm(
+                    com.absreader.trackers.hardcover.RatingUpdate.of(shownRating, shownReview, shownSpoilers, rating, review, spoilers),
+                )
+            }) {
                 Text(if (markFinished) "Mark finished" else "Save")
             }
         },
