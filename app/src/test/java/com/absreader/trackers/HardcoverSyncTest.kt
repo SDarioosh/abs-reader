@@ -89,7 +89,15 @@ class HardcoverSyncTest {
         annotations = AnnotationRepository(db.annotationDao(), credentials, scheduler)
     }
 
-    @After fun tearDown() = db.close()
+    @After fun tearDown() {
+        // The preferences store outlives a test in the same process: leave it as a fresh install has it.
+        kotlinx.coroutines.runBlocking {
+            credentials.setHardcover(null)
+            credentials.setJournalMode(JournalMode.Off)
+            credentials.updateJournalDeletes { emptySet() }
+        }
+        db.close()
+    }
 
     private suspend fun connect() =
         credentials.setHardcover(OAuthTokens("token", null, expiresAt = Long.MAX_VALUE, userId = 7, username = "me", apiToken = true))
