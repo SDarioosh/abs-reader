@@ -83,7 +83,36 @@ class MigrationTest {
         }
     }
 
+    @Test fun `v5 to v6 keeps highlights and links and adds journal and rating queues`() {
+        helper.createDatabase(DB6, 5).use { db ->
+            db.execSQL(
+                """INSERT INTO annotations (accountId, itemId, type, locatorJson, progression, createdAt, updatedAt, text)
+                   VALUES ('a', 'i', 'Highlight', '{}', 0.1, 1, 1, 'Quote')"""
+            )
+            db.execSQL(
+                """INSERT INTO tracker_links (accountId, itemId, tracker, remoteBookId, title, enabled, matchedAutomatically)
+                   VALUES ('a', 'i', 'Hardcover', '427578', 'Dune', 1, 0)"""
+            )
+        }
+        helper.runMigrationsAndValidate(DB6, 6, true).use { db ->
+            db.query("SELECT text, journalId, journalPending FROM annotations").use { c ->
+                c.moveToFirst()
+                assertEquals("Quote", c.getString(0))
+                assertTrue(c.isNull(1))
+                assertEquals(0, c.getInt(2))
+            }
+            db.query("SELECT title, ratingPending, pendingRating, pendingReview, pendingReviewSpoilers FROM tracker_links").use { c ->
+                c.moveToFirst()
+                assertEquals("Dune", c.getString(0))
+                assertEquals(0, c.getInt(1))
+                assertTrue(c.isNull(2) && c.isNull(3))
+                assertEquals(0, c.getInt(4))
+            }
+        }
+    }
+
     private companion object {
+        const val DB6 = "migration-test-6"
         const val DB5 = "migration-test-5"
         const val DB4 = "migration-test-4"
         const val DB3 = "migration-test-3"

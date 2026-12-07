@@ -180,8 +180,53 @@ interface AnnotationDao {
     @Query("DELETE FROM annotations WHERE id = :id")
     suspend fun delete(id: Long)
 
+    /**
+     * Saves an edit in one statement, leaving the journal columns to the sync: a posted highlight
+     * whose words changed is queued to be updated on Hardcover. (SQLite compares with the old row.)
+     */
+    @Query(
+        """UPDATE annotations SET locatorJson = :locatorJson, color = :color, chapter = :chapter,
+           progression = :progression, updatedAt = :updatedAt,
+           journalPending = CASE WHEN journalId IS NOT NULL AND (note IS NOT :note OR text IS NOT :text) THEN 1 ELSE journalPending END,
+           note = :note, text = :text
+           WHERE id = :id"""
+    )
+    suspend fun updateEdit(
+        id: Long, locatorJson: String, color: Int?, note: String?, text: String?, chapter: String?,
+        progression: Double, updatedAt: Long,
+    ): Int
+
+    @Query("UPDATE annotations SET journalPending = 1 WHERE id = :id AND type = 'Highlight'")
+    suspend fun markOneJournalPending(id: Long): Int
+
     @Query("SELECT COUNT(*) FROM annotations WHERE accountId = :accountId AND type = :type")
     fun observeCount(accountId: String, type: AnnotationType): Flow<Int>
+
+    @Query("SELECT * FROM annotations WHERE journalPending = 1 ORDER BY accountId, itemId, progression")
+    suspend fun getJournalPending(): List<AnnotationEntity>
+
+    @Query("UPDATE annotations SET journalPending = 0 WHERE id = :id")
+    suspend fun clearJournalPending(id: Long)
+
+    /** Marks the book's highlights that have something to post and aren't on Hardcover yet. */
+    @Query(
+        """UPDATE annotations SET journalPending = 1 WHERE accountId = :accountId AND itemId = :itemId
+           AND type = 'Highlight' AND journalId IS NULL AND (text IS NOT NULL OR note IS NOT NULL)"""
+    )
+    suspend fun markJournalPending(accountId: String, itemId: String): Int
+
+    /** Records the posted entry; an edit made while posting leaves it pending, to be sent as an update. */
+    @Query(
+        """UPDATE annotations SET journalId = :journalId,
+           journalPending = CASE WHEN updatedAt = :postedUpdatedAt THEN 0 ELSE 1 END WHERE id = :id"""
+    )
+    suspend fun markJournalPosted(id: Long, postedUpdatedAt: Long, journalId: Long): Int
+
+    @Query("SELECT COUNT(*) FROM annotations WHERE accountId = :accountId AND itemId = :itemId AND journalId IS NOT NULL")
+    fun observeJournalPosted(accountId: String, itemId: String): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM annotations WHERE accountId = :accountId AND itemId = :itemId AND journalPending = 1")
+    fun observeJournalPending(accountId: String, itemId: String): Flow<Int>
 }
 
 /** Reading time per day (local midnight-based key computed by the caller). */
@@ -221,6 +266,12 @@ interface TrackerLinkDao {
 
     @Query("SELECT * FROM tracker_links WHERE enabled = 1")
     suspend fun getEnabled(): List<TrackerLinkEntity>
+
+    @Query("SELECT * FROM tracker_links WHERE ratingPending = 1")
+    suspend fun getRatingPending(): List<TrackerLinkEntity>
+
+    @Query("SELECT * FROM tracker_links WHERE accountId = :accountId AND tracker = :tracker AND remoteBookId = :remoteBookId LIMIT 1")
+    suspend fun findByRemote(accountId: String, tracker: String, remoteBookId: String): TrackerLinkEntity?
 
     @Upsert
     suspend fun upsert(link: TrackerLinkEntity)

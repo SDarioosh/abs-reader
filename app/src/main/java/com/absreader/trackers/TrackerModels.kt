@@ -16,8 +16,11 @@ data class TrackerBook(
 
 enum class ReadingStatus { WantToRead, Reading, Read }
 
-/** What a push left behind on the tracker, stored on the link for the next push. */
-data class PushResult(val userBookId: String? = null, val readId: String? = null)
+/**
+ * What a push left behind on the tracker, stored on the link for the next push. Passed back in,
+ * [status] is the status the last push sent (null if the book was never pushed).
+ */
+data class PushResult(val userBookId: String? = null, val readId: String? = null, val status: ReadingStatus? = null)
 
 sealed class TrackerException(message: String, cause: Throwable? = null) : Exception(message, cause) {
     /** The user needs to connect (or reconnect) the tracker. */
@@ -25,6 +28,15 @@ sealed class TrackerException(message: String, cause: Throwable? = null) : Excep
     class RateLimited(tracker: TrackerId) : TrackerException("${tracker.displayName} is rate limiting requests. Will retry later.")
     class Network(tracker: TrackerId, cause: Throwable) : TrackerException("Can't reach ${tracker.displayName}.", cause)
     class Failed(message: String) : TrackerException(message)
+
+    /**
+     * The connection doesn't allow this request: OAuth sign-ins from older versions asked for fewer
+     * permissions, and personal tokens can be limited. [scopes] is what the tracker said is missing.
+     */
+    class MissingScope(tracker: TrackerId, val scopes: String, apiToken: Boolean) : TrackerException(
+        if (apiToken) "Your ${tracker.displayName} token doesn't allow this ($scopes). Create a new token and reconnect in Settings."
+        else "Reconnect ${tracker.displayName} in Settings to allow this ($scopes).",
+    )
 }
 
 interface Tracker {

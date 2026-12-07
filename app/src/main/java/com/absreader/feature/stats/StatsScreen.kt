@@ -1,5 +1,7 @@
 package com.absreader.feature.stats
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Refresh
 import com.absreader.ui.theme.einkCardBorder
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -51,6 +53,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.TextStyle
@@ -71,7 +74,32 @@ class StatsViewModel @Inject constructor(
     sessions: ReadingSessionDao,
     progress: ProgressDao,
     annotations: AnnotationDao,
+    private val hardcover: com.absreader.trackers.hardcover.HardcoverService,
 ) : ViewModel() {
+    private val _hardcover = kotlinx.coroutines.flow.MutableStateFlow<HardcoverStatsState>(HardcoverStatsState.Loading)
+    /** Stats from Hardcover, the same on every device. */
+    val hardcoverStats: StateFlow<HardcoverStatsState> = _hardcover
+
+    /** Called when the screen shows; cached stats make repeat visits cheap. */
+    fun refresh(force: Boolean = false) {
+        viewModelScope.launch {
+            if (!hardcover.isConnected()) {
+                _hardcover.value = HardcoverStatsState.NotConnected
+                return@launch
+            }
+            val previous = (_hardcover.value as? HardcoverStatsState.Loaded)?.stats
+            _hardcover.value = if (previous != null) HardcoverStatsState.Loaded(previous, refreshing = true) else HardcoverStatsState.Loading
+            _hardcover.value = try {
+                HardcoverStatsState.Loaded(hardcover.stats(refresh = force))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                previous?.let { HardcoverStatsState.Loaded(it, error = e.message) }
+                    ?: HardcoverStatsState.Failed(e.message ?: "Couldn't load your Hardcover stats.")
+            }
+        }
+    }
+
     val ui: StateFlow<StatsUi> = accounts.activeAccount.flatMapLatest { a ->
         if (a == null) return@flatMapLatest flowOf(StatsUi())
         combine(
@@ -91,12 +119,50 @@ class StatsViewModel @Inject constructor(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), StatsUi())
 }
 
+sealed interface HardcoverStatsState {
+    data object NotConnected : HardcoverStatsState
+    data object Loading : HardcoverStatsState
+    data class Loaded(
+        val stats: com.absreader.trackers.hardcover.HardcoverStats,
+        val refreshing: Boolean = false,
+        val error: String? = null,
+    ) : HardcoverStatsState
+    data class Failed(val message: String) : HardcoverStatsState
+}
+
+/**
+ * Reading stats. With Hardcover connected they come from Hardcover (books and pages this year,
+ * goals, shelves, ratings), so every device shows the same numbers; reading time is only measured
+ * on this device and is shown below them. Without Hardcover, this device's own stats.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun StatsScreen(openBook: (String) -> Unit, modifier: Modifier = Modifier, viewModel: StatsViewModel = hiltViewModel()) {
-    val ui by viewModel.ui.collectAsStateWithLifecycle()
-    val s = ui.stats
-    Scaffold(modifier = modifier, topBar = { TopAppBar(title = { Text("Reading stats") }) }) { padding ->
+fun StatsScreen(
+    openBook: (String) -> Unit,
+    openShelf: (statusId: Int) -> Unit,
+    modifier: Modifier = Modifier,
+    viewModel: StatsViewModel = hiltViewModel(),
+) {
+    val hc by viewModel.hardcoverStats.collectAsStateWithLifecycle()
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        viewModel.refresh()
+        onPauseOrDispose { }
+    }
+    Scaffold(
+        modifier = modifier,
+        topBar = {
+            TopAppBar(
+                title = { Text("Reading stats") },
+                actions = {
+                    if (hc !is HardcoverStatsState.NotConnected) {
+                        androidx.compose.material3.IconButton(onClick = { viewModel.refresh(force = true) }) {
+                            androidx.compose.material3.Icon(Icons.Outlined.Refresh, "Refresh")
+                        }
+                    }
+                },
+            )
+        },
+    ) { padding ->
         Column(
             Modifier
                 .fillMaxSize()
@@ -105,6 +171,54 @@ fun StatsScreen(openBook: (String) -> Unit, modifier: Modifier = Modifier, viewM
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            when (val state = hc) {
+                HardcoverStatsState.NotConnected -> {
+                    Text(
+                        "Connect Hardcover in Settings to see stats that match on all your devices: books and pages " +
+                            "read this year, your reading goal, shelves and ratings.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    DeviceStats(viewModel, compact = false)
+                }
+                HardcoverStatsState.Loading -> {
+                    com.absreader.ui.components.IndeterminateProgressBar(Modifier.fillMaxWidth())
+                    DeviceStats(viewModel, compact = true)
+                }
+                is HardcoverStatsState.Failed -> {
+                    Text(state.message, color = MaterialTheme.colorScheme.error)
+                    androidx.compose.material3.TextButton(onClick = { viewModel.refresh(force = true) }) { Text("Try again") }
+                    DeviceStats(viewModel, compact = true)
+                }
+                is HardcoverStatsState.Loaded -> {
+                    if (state.refreshing) com.absreader.ui.components.IndeterminateProgressBar(Modifier.fillMaxWidth())
+                    HardcoverStatsContent(state.stats, openShelf)
+                    (listOfNotNull(state.error) + state.stats.problems).forEach {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                    DeviceStats(viewModel, compact = true)
+                }
+            }
+        }
+    }
+}
+
+/** This device's own reading time, which Hardcover doesn't track. */
+@Composable
+private fun DeviceStats(viewModel: StatsViewModel, compact: Boolean) {
+    val ui by viewModel.ui.collectAsStateWithLifecycle()
+    val s = ui.stats
+    if (compact) {
+        Text("Reading time on this device", style = MaterialTheme.typography.titleMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            StatCard("Today", formatDuration(s.todayMs), Modifier.weight(1f))
+            StatCard("Streak", days(s.currentStreak), Modifier.weight(1f))
+            StatCard("Total", formatDuration(s.totalMs), Modifier.weight(1f))
+        }
+        WeekChart(s)
+        return
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 StatCard("Today", formatDuration(s.todayMs), Modifier.weight(1f))
                 StatCard("Streak", days(s.currentStreak), Modifier.weight(1f))
@@ -138,12 +252,11 @@ fun StatsScreen(openBook: (String) -> Unit, modifier: Modifier = Modifier, viewM
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-        }
     }
 }
 
 @Composable
-private fun StatCard(label: String, value: String, modifier: Modifier = Modifier) {
+internal fun StatCard(label: String, value: String, modifier: Modifier = Modifier) {
     Card(modifier, border = einkCardBorder()) {
         Column(Modifier.padding(12.dp)) {
             Text(value, style = MaterialTheme.typography.titleLarge)

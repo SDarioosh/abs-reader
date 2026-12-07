@@ -37,6 +37,7 @@ import kotlinx.serialization.Serializable
 @Serializable data object LoginRoute
 @Serializable data object HomeRoute
 @Serializable data class BookRoute(val itemId: String)
+@Serializable data class ShelfRoute(val statusId: Int)
 @Serializable data class FilteredRoute(val kind: String, val id: String, val title: String, val libraryId: String? = null)
 
 @Composable
@@ -57,6 +58,7 @@ fun AppNavHost(startSignedIn: Boolean, nav: NavHostController = rememberNavContr
                 openFiltered = { kind, id, title, libraryId -> nav.navigate(FilteredRoute(kind, id, title, libraryId)) },
                 readBook = { context.startActivity(ReaderActivity.intent(context, it)) },
                 addAccount = { nav.navigate(LoginRoute) },
+                openShelf = { nav.navigate(ShelfRoute(it)) },
                 onSignedOut = {
                     nav.navigate(LoginRoute) { popUpTo(HomeRoute) { inclusive = true } }
                 },
@@ -68,6 +70,13 @@ fun AppNavHost(startSignedIn: Boolean, nav: NavHostController = rememberNavContr
                 onBack = { nav.popBackStack() },
                 onRead = { context.startActivity(ReaderActivity.intent(context, it)) },
                 openFiltered = { kind, id, title, libraryId -> nav.navigate(FilteredRoute(kind, id, title, libraryId)) },
+            )
+        }
+        composable<ShelfRoute> { entry ->
+            com.absreader.feature.stats.ShelfScreen(
+                statusId = entry.toRoute<ShelfRoute>().statusId,
+                onBack = { nav.popBackStack() },
+                openBook = { nav.navigate(BookRoute(it)) },
             )
         }
         composable<FilteredRoute> { entry ->
@@ -97,6 +106,7 @@ private fun HomeScreen(
     openFiltered: (kind: String, id: String, title: String, libraryId: String?) -> Unit,
     readBook: (String) -> Unit,
     addAccount: () -> Unit,
+    openShelf: (Int) -> Unit,
     onSignedOut: () -> Unit,
 ) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -118,7 +128,7 @@ private fun HomeScreen(
         when (Tab.entries[tab]) {
             Tab.Library -> LibraryScreen(openBook, openFiltered, readBook, modifier)
             Tab.Downloads -> DownloadsScreen(openBook, readBook, modifier)
-            Tab.Stats -> StatsScreen(openBook, modifier)
+            Tab.Stats -> StatsScreen(openBook, openShelf, modifier)
             Tab.Settings -> SettingsScreen(addAccount, onSignedOut, modifier)
         }
     }

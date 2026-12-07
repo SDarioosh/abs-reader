@@ -64,6 +64,45 @@ class TrackerCredentials @Inject constructor(
         store.edit { it[AUTO_MATCH] = enabled }
     }
 
+    /** Offer to rate a book on Hardcover when it's finished. */
+    val askRatingOnFinish: Flow<Boolean> = store.data.map { it[ASK_RATING] ?: true }
+
+    suspend fun setAskRatingOnFinish(enabled: Boolean) {
+        store.edit { it[ASK_RATING] = enabled }
+    }
+
+    /** Whether new highlights go to the Hardcover reading journal. Off until the user chooses. */
+    val journalMode: Flow<com.absreader.trackers.hardcover.JournalMode> = store.data.map { prefs ->
+        prefs[JOURNAL_MODE]?.let { v -> com.absreader.trackers.hardcover.JournalMode.entries.firstOrNull { it.name == v } }
+            ?: com.absreader.trackers.hardcover.JournalMode.Off
+    }
+
+    suspend fun setJournalMode(mode: com.absreader.trackers.hardcover.JournalMode) {
+        store.edit { it[JOURNAL_MODE] = mode.name }
+    }
+
+    /** Who sees journal entries posted from here. Private unless the user picks otherwise. */
+    val journalPrivacy: Flow<com.absreader.trackers.hardcover.JournalPrivacy> = store.data.map { prefs ->
+        prefs[JOURNAL_PRIVACY]?.let { v -> com.absreader.trackers.hardcover.JournalPrivacy.entries.firstOrNull { it.name == v } }
+            ?: com.absreader.trackers.hardcover.JournalPrivacy.Private
+    }
+
+    suspend fun setJournalPrivacy(privacy: com.absreader.trackers.hardcover.JournalPrivacy) {
+        store.edit { it[JOURNAL_PRIVACY] = privacy.name }
+    }
+
+    /** Journal entries to delete on Hardcover because their highlight was deleted here. */
+    suspend fun journalDeletes(): Set<Long> =
+        store.data.first()[JOURNAL_DELETES]?.split(',')?.mapNotNull { it.toLongOrNull() }?.toSet().orEmpty()
+
+    suspend fun updateJournalDeletes(transform: (Set<Long>) -> Set<Long>) {
+        store.edit { prefs ->
+            val current = prefs[JOURNAL_DELETES]?.split(',')?.mapNotNull { it.toLongOrNull() }?.toSet().orEmpty()
+            val next = transform(current)
+            if (next.isEmpty()) prefs.remove(JOURNAL_DELETES) else prefs[JOURNAL_DELETES] = next.joinToString(",")
+        }
+    }
+
     /**
      * When auto-matching last found nothing for a book on a tracker, keyed `account|item|tracker`.
      * Kept in plain prefs (it's not secret) and pruned as entries expire.
@@ -96,5 +135,9 @@ class TrackerCredentials @Inject constructor(
         val PENDING = stringPreferencesKey("pending_oauth")
         val AUTO_MATCH = booleanPreferencesKey("auto_match")
         val NO_MATCH = stringPreferencesKey("auto_match_misses")
+        val ASK_RATING = booleanPreferencesKey("hardcover_ask_rating")
+        val JOURNAL_MODE = stringPreferencesKey("hardcover_journal_mode")
+        val JOURNAL_PRIVACY = stringPreferencesKey("hardcover_journal_privacy")
+        val JOURNAL_DELETES = stringPreferencesKey("hardcover_journal_deletes")
     }
 }
