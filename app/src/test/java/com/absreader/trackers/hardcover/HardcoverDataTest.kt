@@ -56,13 +56,35 @@ class HardcoverDataTest {
         assertEquals(JsonPrimitive(true), withReview["review_has_spoilers"])
         assertEquals(JsonPrimitive("2026-12-07"), withReview["reviewed_at"])
 
-        val cleared = HardcoverData.ratingInput(null, "   ", spoilers = false, today = today)
+        // Null leaves a part as it is; 0 and an empty review remove them.
+        val kept = HardcoverData.ratingInput(null, null, spoilers = false, today = today)
+        assertFalse("rating" in kept)
+        assertFalse("review_markdown" in kept)
+
+        val cleared = HardcoverData.ratingInput(RatingUpdate.CLEAR_RATING, "   ", spoilers = true, today = today)
         assertEquals(JsonNull, cleared["rating"])
-        assertFalse("review_markdown" in cleared)
+        assertEquals(JsonNull, cleared["review_markdown"])
+        assertEquals(JsonPrimitive(false), cleared["review_has_spoilers"])
+        assertEquals(JsonNull, cleared["reviewed_at"])
 
         assertEquals(0.5, HardcoverData.roundRating(0.1), 0.0)
         assertEquals(5.0, HardcoverData.roundRating(7.0), 0.0)
         assertEquals(3.0, HardcoverData.roundRating(2.9), 0.0)
+    }
+
+    @Test fun `a rating update holds only what the dialog changed`() {
+        // Nothing touched: nothing to send.
+        assertNull(RatingUpdate.of(4.0, "Good", false, 4.0, "Good", false))
+        assertNull(RatingUpdate.of(null, null, false, null, "  ", true))
+        // Stars untouched (perhaps the current rating never loaded), review written: rating kept.
+        assertEquals(RatingUpdate(null, "Loved it", false), RatingUpdate.of(null, null, false, null, " Loved it ", false))
+        // Stars cleared: the rating is removed; review untouched: kept.
+        assertEquals(RatingUpdate(RatingUpdate.CLEAR_RATING, null, false), RatingUpdate.of(4.0, "Good", false, null, "Good", false))
+        // Review emptied: removed.
+        assertEquals(RatingUpdate(null, "", false), RatingUpdate.of(4.0, "Good", false, 4.0, "", false))
+        // Only the spoiler box changed: the review is sent again with it.
+        assertEquals(RatingUpdate(null, "Good", true), RatingUpdate.of(4.0, "Good", false, 4.0, "Good", true))
+        assertEquals(RatingUpdate(3.5, null, false), RatingUpdate.of(4.0, null, false, 3.5, null, false))
     }
 
     @Test fun `parses catalog details with genres moods and series`() {

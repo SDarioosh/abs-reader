@@ -48,25 +48,21 @@ class AnnotationRepository @Inject constructor(
     }
 
     suspend fun update(annotation: AnnotationEntity) {
-        val before = dao.get(annotation.id)
-        // A posted highlight whose words changed is updated on Hardcover too.
-        val changed = before != null && before.journalId != null && (before.note != annotation.note || before.text != annotation.text)
-        dao.update(
-            annotation.copy(
-                updatedAt = System.currentTimeMillis(),
-                journalId = before?.journalId ?: annotation.journalId,
-                journalPending = (before?.journalPending ?: annotation.journalPending) || changed,
-            )
+        val before = dao.get(annotation.id) ?: return
+        // A posted highlight whose words changed is updated on Hardcover too. The statement keeps the
+        // journal columns as the sync left them, even if it records a post between these two calls.
+        dao.updateEdit(
+            annotation.id, annotation.locatorJson, annotation.color, annotation.note, annotation.text,
+            annotation.chapter, annotation.progression, System.currentTimeMillis(),
         )
-        if (changed) trackerSync.schedule(delaySeconds = 5)
+        if (before.journalId != null && (before.note != annotation.note || before.text != annotation.text)) {
+            trackerSync.schedule(delaySeconds = 5)
+        }
     }
 
     /** Queues one highlight for the Hardcover journal. */
     suspend fun postToJournal(id: Long) {
-        val a = dao.get(id) ?: return
-        if (a.type != AnnotationType.Highlight) return
-        dao.update(a.copy(journalPending = true))
-        trackerSync.schedule(delaySeconds = 0)
+        if (dao.markOneJournalPending(id) > 0) trackerSync.schedule(delaySeconds = 0)
     }
 
     suspend fun delete(id: Long) {

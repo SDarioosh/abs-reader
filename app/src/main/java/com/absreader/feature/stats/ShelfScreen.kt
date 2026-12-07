@@ -99,6 +99,7 @@ class ShelfViewModel @Inject constructor(
     /** Opens the book if it's in the library: matched already, or found by title and author. */
     fun openInLibrary(shelf: HardcoverShelfBook) {
         _ui.value.inLibrary[shelf.book.remoteId]?.let { _open.tryEmit(it); return }
+        if (_ui.value.finding != null) return
         viewModelScope.launch {
             _ui.value = _ui.value.copy(finding = shelf.book.remoteId)
             try {
@@ -113,8 +114,11 @@ class ShelfViewModel @Inject constructor(
                 if (match == null) {
                     _messages.tryEmit("${shelf.book.title} isn't in your Audiobookshelf library.")
                 } else {
-                    // Remember the match, so progress syncs and next time it opens directly.
-                    trackers.link(account.id, match.id, TrackerId.Hardcover, shelf.book, automatic = true)
+                    // Remember the match, so progress syncs and next time it opens directly. A book
+                    // already linked (perhaps by hand, to another edition's record) keeps its link.
+                    if (trackers.link(account.id, match.id, TrackerId.Hardcover) == null) {
+                        trackers.link(account.id, match.id, TrackerId.Hardcover, shelf.book, automatic = true)
+                    }
                     _ui.value = _ui.value.copy(inLibrary = _ui.value.inLibrary + (shelf.book.remoteId to match.id))
                     _open.tryEmit(match.id)
                 }

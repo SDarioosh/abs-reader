@@ -139,8 +139,9 @@ data class TrackerLinkEntity(
     val lastError: String? = null,
     /** A rating and review waiting to be sent (set while offline, or until the next sync). */
     @androidx.room.ColumnInfo(defaultValue = "0") val ratingPending: Boolean = false,
-    /** Half stars, 0.5 to 5; null with [ratingPending] clears the rating. */
+    /** Half stars, 0.5 to 5; 0 clears the rating; null leaves it as it is (see RatingUpdate). */
     val pendingRating: Double? = null,
+    /** The review; empty clears it; null leaves it as it is. */
     val pendingReview: String? = null,
     @androidx.room.ColumnInfo(defaultValue = "0") val pendingReviewSpoilers: Boolean = false,
 )

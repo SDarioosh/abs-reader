@@ -62,8 +62,9 @@ class HardcoverService @Inject constructor(private val hardcover: HardcoverTrack
     }
 
     /**
-     * Sets the rating (null clears it) and the review. A blank review leaves the existing one as it
-     * is, so rating alone doesn't need the reviews permission.
+     * Sets the rating and the review as [RatingUpdate] describes them: null leaves a part as it is
+     * (so rating alone doesn't need the reviews permission), [RatingUpdate.CLEAR_RATING] and an empty
+     * review remove them.
      */
     suspend fun rate(userBookId: Int, rating: Double?, review: String?, spoilers: Boolean, today: LocalDate = LocalDate.now()) {
         with(hardcover) {
@@ -142,6 +143,8 @@ class HardcoverService @Inject constructor(private val hardcover: HardcoverTrack
             })
         }).obj("update_reading_journal") as? JsonObject
         HardcoverData.journalErrors(result)?.let { throw TrackerException.Failed("Hardcover: $it") }
+        // No answer means nothing was updated (the entry is gone, say): don't count the edit as sent.
+        result ?: throw TrackerException.Failed("Hardcover didn't update the journal entry.")
     }
 
     suspend fun deleteJournal(journalId: Long) {
@@ -160,15 +163,17 @@ class HardcoverService @Inject constructor(private val hardcover: HardcoverTrack
         return (data.obj("user_books") as? JsonArray).orEmpty().mapNotNull { HardcoverData.shelfBook(it as? JsonObject) }
     }
 
-    private var statsCache: Pair<Long, HardcoverStats>? = null
+    /** The signed-in user's id, when the stats were loaded, and the stats. */
+    private var statsCache: Triple<Int, Long, HardcoverStats>? = null
 
     /**
      * The stats screen. Each part is a separate request, so one the connection can't make (say,
      * goals) doesn't hide the rest. Cached for a few minutes unless [refresh].
      */
     suspend fun stats(refresh: Boolean = false, today: LocalDate = LocalDate.now(), now: Long = System.currentTimeMillis()): HardcoverStats {
-        statsCache?.takeIf { !refresh && now - it.first < STATS_TTL_MS }?.let { return it.second }
         val userId = hardcover.userId()
+        // Another account signed in meanwhile has its own stats.
+        statsCache?.takeIf { !refresh && it.first == userId && now - it.second < STATS_TTL_MS }?.let { return it.third }
         val problems = mutableListOf<String>()
         suspend fun <T> part(what: String, block: suspend () -> T): T? = try {
             block()
@@ -188,7 +193,9 @@ class HardcoverService @Inject constructor(private val hardcover: HardcoverTrack
             (data.obj("goals") as? JsonArray).orEmpty().mapNotNull { HardcoverData.goal(it as? JsonObject) }
         }.orEmpty()
         val finished = part("Books read") {
-            val data = hardcover.graphql(YEAR_READS, buildJsonObject { put("u", userId); put("from", yearStart.toString()) })
+            val data = hardcover.graphql(YEAR_READS, buildJsonObject {
+                put("u", userId); put("from", yearStart.toString()); put("to", yearStart.plusYears(1).toString())
+            })
             (data.obj("user_book_reads") as? JsonArray).orEmpty().mapNotNull { HardcoverData.finishedRead(it as? JsonObject) }
         }.orEmpty()
         // Shelf counts are a nice-to-have: an aggregate Hardcover won't run just hides them.
@@ -197,7 +204,8 @@ class HardcoverService @Inject constructor(private val hardcover: HardcoverTrack
         val reading = part("Currently reading") { shelf(listOf(HardcoverStatus.CURRENTLY_READING)) }.orEmpty()
         val username = runCatching { hardcover.accountName()?.removePrefix("@") }.getOrNull()
         val stats = HardcoverStats(username, today.year, goals, finished, counts, reading, problems)
-        statsCache = now to stats
+        // A part that failed is asked for again next time rather than kept for minutes.
+        statsCache = if (problems.isEmpty()) Triple(userId, now, stats) else null
         return stats
     }
 
@@ -272,15 +280,15 @@ class HardcoverService @Inject constructor(private val hardcover: HardcoverTrack
 
         internal val GOALS = """
             query Goals(${'$'}u: Int!, ${'$'}today: date!) {
-              goals(where: {user_id: {_eq: ${'$'}u}, archived: {_eq: false}, end_date: {_gte: ${'$'}today}}, order_by: {end_date: asc}) {
+              goals(where: {user_id: {_eq: ${'$'}u}, archived: {_eq: false}, start_date: {_lte: ${'$'}today}, end_date: {_gte: ${'$'}today}}, order_by: {end_date: asc}) {
                 id goal metric progress start_date end_date description
               }
             }
         """.trimIndent()
 
         internal val YEAR_READS = """
-            query YearReads(${'$'}u: Int!, ${'$'}from: date!) {
-              user_book_reads(where: {user_book: {user_id: {_eq: ${'$'}u}}, finished_at: {_gte: ${'$'}from}}, order_by: {finished_at: desc}, limit: 500) {
+            query YearReads(${'$'}u: Int!, ${'$'}from: date!, ${'$'}to: date!) {
+              user_book_reads(where: {user_book: {user_id: {_eq: ${'$'}u}}, finished_at: {_gte: ${'$'}from, _lt: ${'$'}to}}, order_by: {finished_at: desc}, limit: 500) {
                 finished_at progress_pages
                 edition { pages }
                 user_book { rating book { id title pages cached_contributors cached_image } }
@@ -344,9 +352,17 @@ internal object HardcoverData {
 
     /** `rating` is cleared with null; the review is only sent when there is one. */
     fun ratingInput(rating: Double?, review: String?, spoilers: Boolean, today: LocalDate): JsonObject = buildJsonObject {
-        put("rating", rating?.let { roundRating(it) })
-        val text = review?.trim()?.takeIf { it.isNotEmpty() }
-        if (text != null) {
+        when {
+            rating == null -> Unit
+            rating <= RatingUpdate.CLEAR_RATING -> put("rating", JsonNull)
+            else -> put("rating", roundRating(rating))
+        }
+        val text = review?.trim() ?: return@buildJsonObject
+        if (text.isEmpty()) {
+            put("review_markdown", JsonNull)
+            put("review_has_spoilers", false)
+            put("reviewed_at", JsonNull)
+        } else {
             put("review_markdown", text)
             put("review_has_spoilers", spoilers)
             put("reviewed_at", today.toString())

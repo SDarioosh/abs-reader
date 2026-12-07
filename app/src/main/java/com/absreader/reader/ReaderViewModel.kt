@@ -28,6 +28,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -161,20 +163,22 @@ class ReaderViewModel @Inject constructor(
             if (trackerCredentials.journalMode.first() == com.absreader.trackers.hardcover.JournalMode.Ask &&
                 hardcoverLink(session) != null
             ) {
-                _journalOffer.value = id
+                journalOffers.update { it + id }
             }
         }
     }
 
     // --- Hardcover ------------------------------------------------------------------------
 
-    /** A highlight just made, offered for the Hardcover journal. */
-    private val _journalOffer = MutableStateFlow<Long?>(null)
-    val journalOffer: StateFlow<Long?> = _journalOffer.asStateFlow()
+    /** Highlights just made, offered for the Hardcover journal one at a time, oldest first. */
+    private val journalOffers = MutableStateFlow<List<Long>>(emptyList())
+    val journalOffer: StateFlow<Long?> = journalOffers.map { it.firstOrNull() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    fun answerJournalOffer(post: Boolean) {
-        val id = _journalOffer.value ?: return
-        _journalOffer.value = null
+    /** Answers the offer for highlight [id]; later ones are offered next. */
+    fun answerJournalOffer(id: Long?, post: Boolean) {
+        id ?: return
+        journalOffers.update { it - id }
         if (post) viewModelScope.launch { annotationRepo.postToJournal(id) }
     }
 
@@ -199,22 +203,20 @@ class ReaderViewModel @Inject constructor(
                 withTimeoutOrNull(5_000) { runCatching { hardcover.entry(id) }.getOrNull() }
             } ?: return@launch
             _finishPrompt.value = _finishPrompt.value?.copy(
-                rating = entry.rating, review = entry.review, spoilers = entry.reviewHasSpoilers, loadedAt = System.currentTimeMillis(),
+                rating = entry.rating, review = entry.review, spoilers = entry.reviewHasSpoilers,
             )
         }
     }
 
-    fun answerFinishPrompt(confirmed: Boolean, rating: Double?, review: String?, spoilers: Boolean) {
+    /** [update] is what the sheet changed; null when the stars and review were left as they were. */
+    fun answerFinishPrompt(confirmed: Boolean, update: com.absreader.trackers.hardcover.RatingUpdate?) {
         val prompt = _finishPrompt.value ?: return
         _finishPrompt.value = null
         val session = ready ?: return
         if (!confirmed) return
         viewModelScope.launch {
             if (prompt.markFinished) progress.setFinished(session.accountId, session.itemId, true)
-            // Empty stars and no review: finished, but nothing to rate.
-            if (rating != null || review != null || prompt.rating != null) {
-                trackers.rate(session.accountId, session.itemId, rating, review, spoilers)
-            }
+            if (update != null) trackers.rate(session.accountId, session.itemId, update)
         }
     }
 
@@ -499,13 +501,12 @@ class ReaderViewModel @Inject constructor(
 
 data class RemoteJump(val locator: Locator, val progress: Double)
 
-/** The "finished?" sheet. [loadedAt] changes when Hardcover's current rating arrives, to refill the sheet. */
+/** The "finished?" sheet, prefilled with Hardcover's current rating once it arrives. */
 data class FinishPrompt(
     val markFinished: Boolean,
     val rating: Double? = null,
     val review: String? = null,
     val spoilers: Boolean = false,
-    val loadedAt: Long = 0,
 )
 
 data class SearchState(

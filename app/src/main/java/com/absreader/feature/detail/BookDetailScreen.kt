@@ -69,6 +69,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -112,8 +113,7 @@ class BookDetailViewModel @Inject constructor(
     private val connectedTrackers = MutableStateFlow<List<com.absreader.trackers.TrackerId>>(emptyList())
 
     /** Connected trackers with this book's link (if any). */
-    val trackerUi: StateFlow<List<TrackerUi>> = itemId.flatMapLatest { id ->
-        val account = accounts.activeAccount.value
+    val trackerUi: StateFlow<List<TrackerUi>> = combine(itemId, accounts.activeAccount) { id, account -> id to account }.flatMapLatest { (id, account) ->
         if (id == null || account == null) flowOf(emptyList())
         else combine(connectedTrackers, trackers.observeLinks(account.id, id)) { connected, links ->
             connected.map { t -> TrackerUi(t, links.firstOrNull { it.tracker == t.name }) }
@@ -155,8 +155,7 @@ class BookDetailViewModel @Inject constructor(
     val rateDialog: StateFlow<Boolean?> = _rateDialog
 
     /** Highlights already on (and waiting for) the Hardcover journal. */
-    val journalCounts: StateFlow<Pair<Int, Int>> = itemId.flatMapLatest { id ->
-        val account = accounts.activeAccount.value
+    val journalCounts: StateFlow<Pair<Int, Int>> = combine(itemId, accounts.activeAccount) { id, account -> id to account }.flatMapLatest { (id, account) ->
         if (id == null || account == null) flowOf(0 to 0)
         else combine(annotationDao.observeJournalPosted(account.id, id), annotationDao.observeJournalPending(account.id, id)) { a, b -> a to b }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0 to 0)
@@ -208,7 +207,8 @@ class BookDetailViewModel @Inject constructor(
         _rateDialog.value = markFinished
     }
 
-    fun answerRateDialog(confirmed: Boolean, rating: Double?, review: String?, spoilers: Boolean) {
+    /** [update] is what the dialog changed; null when nothing did. */
+    fun answerRateDialog(confirmed: Boolean, update: com.absreader.trackers.hardcover.RatingUpdate?) {
         val markFinished = _rateDialog.value ?: return
         _rateDialog.value = null
         if (!confirmed) return
@@ -216,40 +216,62 @@ class BookDetailViewModel @Inject constructor(
         val id = itemId.value ?: return
         viewModelScope.launch {
             if (markFinished) progress.setFinished(account.id, id, true)
-            val had = _hardcover.value.entry?.rating
-            if (rating == null && review == null && had == null) return@launch
-            if (trackers.rate(account.id, id, rating, review, spoilers)) {
-                // Show it right away; the sync sends it (now, or once online).
-                _hardcover.value.entry?.let { e ->
-                    _hardcover.value = _hardcover.value.copy(
-                        entry = e.copy(rating = rating, review = review ?: e.review, reviewHasSpoilers = if (review != null) spoilers else e.reviewHasSpoilers),
-                    )
+            update ?: return@launch
+            if (trackers.rate(account.id, id, update)) {
+                // Show it right away; the sync sends it (now, or once online), then the panel reloads.
+                _hardcover.update { state ->
+                    state.copy(entry = state.entry?.let { e -> withRating(e, update) })
                 }
                 _messages.tryEmit("Rating saved to Hardcover")
             }
         }
     }
 
+    private fun withRating(e: com.absreader.trackers.hardcover.HardcoverEntry, u: com.absreader.trackers.hardcover.RatingUpdate) = e.copy(
+        rating = when (u.rating) {
+            null -> e.rating
+            com.absreader.trackers.hardcover.RatingUpdate.CLEAR_RATING -> null
+            else -> u.rating
+        },
+        review = when (u.review) {
+            null -> e.review
+            "" -> null
+            else -> u.review
+        },
+        reviewHasSpoilers = if (u.review != null) u.spoilers && u.review.isNotEmpty() else e.reviewHasSpoilers,
+    )
+
+    /** Lists with a change on its way to Hardcover; tapping them again is ignored until it lands. */
+    private val listsInFlight = mutableSetOf<Int>()
+
     fun setOnList(list: com.absreader.trackers.hardcover.HardcoverList, on: Boolean) {
         val link = hardcoverLink() ?: return
         val bookId = link.remoteBookId.toIntOrNull() ?: return
         val current = _hardcover.value.lists ?: return
+        if (on == list.id in current.listBookIds) return
+        if (!listsInFlight.add(list.id)) return
         viewModelScope.launch {
             try {
-                val ids = if (on) {
+                if (on) {
                     val entryId = hardcoverService.addToList(list.id, bookId, link.editionId?.toIntOrNull())
-                    current.listBookIds + (list.id to (entryId ?: 0))
+                    updateListIds { it + (list.id to (entryId ?: 0)) }
                 } else {
                     current.listBookIds[list.id]?.let { hardcoverService.removeFromList(it) }
-                    current.listBookIds - list.id
+                    updateListIds { it - list.id }
                 }
-                _hardcover.value = _hardcover.value.copy(lists = current.copy(listBookIds = ids))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _messages.tryEmit(e.message ?: "Couldn't update the list.")
+            } finally {
+                listsInFlight.remove(list.id)
             }
         }
+    }
+
+    /** Applies one list change to the latest state, so changes finishing out of order all stick. */
+    private fun updateListIds(change: (Map<Int, Int>) -> Map<Int, Int>) = _hardcover.update { state ->
+        state.copy(lists = state.lists?.let { it.copy(listBookIds = change(it.listBookIds)) })
     }
 
     /** Hardcover already says it's read: mark it here without asking for a rating again. */
@@ -291,6 +313,17 @@ class BookDetailViewModel @Inject constructor(
             trackerUi.map { list -> list.firstOrNull { it.id == com.absreader.trackers.TrackerId.Hardcover }?.link?.remoteBookId }
                 .distinctUntilChanged()
                 .collect { refreshHardcover() }
+        }
+        viewModelScope.launch {
+            // Once a queued rating reaches Hardcover, show the entry as Hardcover now has it (a book
+            // that wasn't on any shelf gets one by being rated).
+            var wasPending = false
+            trackerUi.map { list -> list.firstOrNull { it.id == com.absreader.trackers.TrackerId.Hardcover }?.link?.ratingPending == true }
+                .distinctUntilChanged()
+                .collect { pending ->
+                    if (wasPending && !pending) refreshHardcover(force = true)
+                    wasPending = pending
+                }
         }
         viewModelScope.launch {
             val (account, client) = accounts.activeClient() ?: return@launch
@@ -362,11 +395,10 @@ class BookDetailViewModel @Inject constructor(
         val account = accounts.activeAccount.value ?: return
         val id = itemId.value ?: return
         viewModelScope.launch {
-            // Finishing a book on Hardcover offers the rating dialog (which marks it finished).
+            progress.setFinished(account.id, id, finished)
+            // As in the reader: the book is finished whatever the answer, then the rating is offered.
             if (finished && hardcoverLink() != null && trackerCredentials.askRatingOnFinish.first()) {
-                openRateDialog(markFinished = true)
-            } else {
-                progress.setFinished(account.id, id, finished)
+                openRateDialog()
             }
         }
     }
@@ -397,8 +429,8 @@ fun BookDetailScreen(
             initialReview = hardcover.entry?.review,
             initialSpoilers = hardcover.entry?.reviewHasSpoilers == true,
             markFinished = markFinished,
-            onConfirm = { rating, review, spoilers -> viewModel.answerRateDialog(true, rating, review, spoilers) },
-            onDismiss = { viewModel.answerRateDialog(false, null, null, false) },
+            onConfirm = { update -> viewModel.answerRateDialog(true, update) },
+            onDismiss = { viewModel.answerRateDialog(false, null) },
         )
     }
     if (confirmUnread) {

@@ -180,6 +180,25 @@ interface AnnotationDao {
     @Query("DELETE FROM annotations WHERE id = :id")
     suspend fun delete(id: Long)
 
+    /**
+     * Saves an edit in one statement, leaving the journal columns to the sync: a posted highlight
+     * whose words changed is queued to be updated on Hardcover. (SQLite compares with the old row.)
+     */
+    @Query(
+        """UPDATE annotations SET locatorJson = :locatorJson, color = :color, chapter = :chapter,
+           progression = :progression, updatedAt = :updatedAt,
+           journalPending = CASE WHEN journalId IS NOT NULL AND (note IS NOT :note OR text IS NOT :text) THEN 1 ELSE journalPending END,
+           note = :note, text = :text
+           WHERE id = :id"""
+    )
+    suspend fun updateEdit(
+        id: Long, locatorJson: String, color: Int?, note: String?, text: String?, chapter: String?,
+        progression: Double, updatedAt: Long,
+    ): Int
+
+    @Query("UPDATE annotations SET journalPending = 1 WHERE id = :id AND type = 'Highlight'")
+    suspend fun markOneJournalPending(id: Long): Int
+
     @Query("SELECT COUNT(*) FROM annotations WHERE accountId = :accountId AND type = :type")
     fun observeCount(accountId: String, type: AnnotationType): Flow<Int>
 
@@ -201,7 +220,7 @@ interface AnnotationDao {
         """UPDATE annotations SET journalId = :journalId,
            journalPending = CASE WHEN updatedAt = :postedUpdatedAt THEN 0 ELSE 1 END WHERE id = :id"""
     )
-    suspend fun markJournalPosted(id: Long, postedUpdatedAt: Long, journalId: Long)
+    suspend fun markJournalPosted(id: Long, postedUpdatedAt: Long, journalId: Long): Int
 
     @Query("SELECT COUNT(*) FROM annotations WHERE accountId = :accountId AND itemId = :itemId AND journalId IS NOT NULL")
     fun observeJournalPosted(accountId: String, itemId: String): Flow<Int>

@@ -26,6 +26,46 @@ data class HardcoverEntry(
     val lastFinished: LocalDate? get() = reads.mapNotNull { it.finishedAt }.maxOrNull()
 }
 
+/**
+ * What a rating dialog changed, to queue for Hardcover. Each part is null when it's left as it is,
+ * so a review written with the stars untouched doesn't clear a rating the dialog never showed.
+ */
+data class RatingUpdate(
+    /** Half stars; [CLEAR_RATING] removes the rating; null keeps it. */
+    val rating: Double?,
+    /** The review; empty removes it; null keeps it. */
+    val review: String?,
+    val spoilers: Boolean,
+) {
+    companion object {
+        /** Hardcover's ratings start at half a star, so 0 can stand for "no rating". */
+        const val CLEAR_RATING = 0.0
+
+        /**
+         * Compares what the user picked with what the dialog first showed. Returns null when nothing
+         * changed.
+         */
+        fun of(
+            shownRating: Double?, shownReview: String?, shownSpoilers: Boolean,
+            rating: Double?, review: String?, spoilers: Boolean,
+        ): RatingUpdate? {
+            val newRating = when {
+                rating == shownRating -> null
+                rating == null -> CLEAR_RATING
+                else -> rating
+            }
+            val text = review?.trim().orEmpty()
+            val before = shownReview?.trim().orEmpty()
+            val newReview = when {
+                text == before && (text.isEmpty() || spoilers == shownSpoilers) -> null
+                else -> text
+            }
+            if (newRating == null && newReview == null) return null
+            return RatingUpdate(newRating, newReview, spoilers)
+        }
+    }
+}
+
 data class HardcoverSeries(val id: Int, val name: String, val position: Double?, val booksCount: Int?)
 
 /** Catalog details shown on the book page. */

@@ -151,22 +151,20 @@ fun ReaderOverlay(
                     withDismissAction = true,
                     duration = androidx.compose.material3.SnackbarDuration.Long,
                 )
-                viewModel.answerJournalOffer(result == androidx.compose.material3.SnackbarResult.ActionPerformed)
+                viewModel.answerJournalOffer(journalOffer, result == androidx.compose.material3.SnackbarResult.ActionPerformed)
             }
             val finishPrompt by viewModel.finishPrompt.collectAsStateWithLifecycle()
             finishPrompt?.let { prompt ->
-                // Keyed on loadedAt so the sheet refills when Hardcover's current rating arrives.
-                androidx.compose.runtime.key(prompt.loadedAt) {
-                    com.absreader.feature.hardcover.RateBookDialog(
-                        title = session.title,
-                        initialRating = prompt.rating,
-                        initialReview = prompt.review,
-                        initialSpoilers = prompt.spoilers,
-                        markFinished = prompt.markFinished,
-                        onConfirm = { rating, review, spoilers -> viewModel.answerFinishPrompt(true, rating, review, spoilers) },
-                        onDismiss = { viewModel.answerFinishPrompt(false, null, null, false) },
-                    )
-                }
+                // Hardcover's current rating may arrive after the sheet opens; it fills in until the user edits.
+                com.absreader.feature.hardcover.RateBookDialog(
+                    title = session.title,
+                    initialRating = prompt.rating,
+                    initialReview = prompt.review,
+                    initialSpoilers = prompt.spoilers,
+                    markFinished = prompt.markFinished,
+                    onConfirm = { update -> viewModel.answerFinishPrompt(true, update) },
+                    onDismiss = { viewModel.answerFinishPrompt(false, null) },
+                )
             }
 
             val chromeColor = MaterialTheme.colorScheme.surfaceContainer
