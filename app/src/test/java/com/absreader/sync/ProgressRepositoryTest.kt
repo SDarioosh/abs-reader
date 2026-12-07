@@ -67,6 +67,8 @@ class ProgressRepositoryTest {
     private val patchBodies = mutableListOf<String>()
     /** JSON the fake server answers for a `METHOD path`; anything else gets "OK". */
     private val answers = mutableMapOf<String, String>()
+    /** Runs while the fake server handles a progress PATCH, e.g. to turn a page mid-push. */
+    private var duringPatch: (suspend () -> Unit)? = null
 
     @Before fun setUp() {
         if (!WorkManager.isInitialized()) {
@@ -77,7 +79,10 @@ class ProgressRepositoryTest {
             val host = request.url.host
             val key = "${request.method.value} ${request.url.encodedPath}"
             requests += "${request.method.value} $host ${request.url.encodedPath}"
-            if (request.method == HttpMethod.Patch) patchBodies += (request.body as TextContent).text
+            if (request.method == HttpMethod.Patch) {
+                patchBodies += (request.body as TextContent).text
+                duringPatch?.invoke()
+            }
             val answer = answers[key]
             when {
                 answer == "404" -> respond("Not Found", HttpStatusCode.NotFound)
@@ -236,5 +241,70 @@ class ProgressRepositoryTest {
         repo.applyRemote(a, AbsMediaProgress(libraryItemId = "x", ebookProgress = 0.8, ebookLocation = "epubcfi(/6/9!/4)", lastUpdate = 99_000))
         db.progressDao().markPushed(a, "x", pushedLocalUpdatedAt = 1_000, remoteUpdatedAt = 50_000)
         assertEquals(99_000, db.progressDao().get(a, "x")!!.remoteUpdatedAt)
+    }
+
+    /**
+     * Reading back a few pages: the push of the page we left reaches the server after the turn back
+     * was saved here, so the server stamps the old page later than our newer one. Its echo used to
+     * replace our position and prompt "Read to X% on another device" for the page we just left.
+     */
+    @Test fun `the late echo of a page we turned back from is not taken for another device`() = runTest {
+        val a = account("one.test")
+        val start = System.currentTimeMillis()
+        val pageN = "epubcfi(/6/10!/4/2/20)"
+        val pageBack = "epubcfi(/6/10!/4/2/10)"
+        repo.saveLocal(a, "x", "{}", 0.42, pageN, now = start - 10_000)
+        var turnedBackAt = 0L
+        duringPatch = {
+            // The user turns back while the push of page N is on its way.
+            turnedBackAt = System.currentTimeMillis()
+            repo.saveLocal(a, "x", "{}", 0.41, pageBack, now = turnedBackAt)
+            duringPatch = null
+        }
+        repo.pushDirty()
+        assertTrue("the turn back stays unpushed", db.progressDao().get(a, "x")!!.dirty)
+
+        // The server got page N after the turn back and echoes it on the socket.
+        val echo = AbsMediaProgress(libraryItemId = "x", ebookProgress = 0.42, ebookLocation = pageN, lastUpdate = turnedBackAt + 200)
+        val changed = repo.applyRemoteAll(a, listOf(echo))
+        assertEquals("no 'read on another device' prompt", emptyList<AbsMediaProgress>(), changed)
+        val local = db.progressDao().get(a, "x")!!
+        assertEquals(pageBack, local.ebookLocation)
+        assertEquals(0.41, local.progress, 0.0)
+        assertTrue(local.dirty)
+        assertTrue("it beats the server's stale copy", local.localUpdatedAt > echo.lastUpdate)
+
+        // Pushing again puts the server on the page we're on.
+        repo.pushDirty()
+        assertTrue(patchBodies.last().contains(pageBack))
+        assertFalse(db.progressDao().get(a, "x")!!.dirty)
+    }
+
+    @Test fun `the same echo after the push went through cleanly is also ignored`() = runTest {
+        val a = account("one.test")
+        val start = System.currentTimeMillis()
+        val pageN = "epubcfi(/6/10!/4/2/20)"
+        val pageBack = "epubcfi(/6/10!/4/2/10)"
+        repo.saveLocal(a, "x", "{}", 0.42, pageN, now = start - 10_000)
+        repo.pushDirty()
+        repo.saveLocal(a, "x", "{}", 0.41, pageBack, now = start - 5_000)
+        repo.pushDirty()
+        assertFalse(db.progressDao().get(a, "x")!!.dirty)
+        // A slow, earlier request for page N lands last.
+        val echo = AbsMediaProgress(libraryItemId = "x", ebookProgress = 0.42, ebookLocation = pageN, lastUpdate = System.currentTimeMillis() + 500)
+        assertEquals(emptyList<AbsMediaProgress>(), repo.applyRemoteAll(a, listOf(echo)))
+        val local = db.progressDao().get(a, "x")!!
+        assertEquals(pageBack, local.ebookLocation)
+        assertTrue("re-pushed so the server ends on our page", local.dirty)
+    }
+
+    @Test fun `another device's position is still offered after we pushed`() = runTest {
+        val a = account("one.test")
+        val start = System.currentTimeMillis()
+        repo.saveLocal(a, "x", "{}", 0.42, "epubcfi(/6/10!/4/2/20)", now = start - 10_000)
+        repo.pushDirty()
+        val theirs = AbsMediaProgress(libraryItemId = "x", ebookProgress = 0.7, ebookLocation = "epubcfi(/6/14!/4/2)", lastUpdate = System.currentTimeMillis() + 500)
+        assertEquals(listOf("x"), repo.applyRemoteAll(a, listOf(theirs)).map { it.libraryItemId })
+        assertEquals(0.7, db.progressDao().get(a, "x")!!.progress, 0.0)
     }
 }

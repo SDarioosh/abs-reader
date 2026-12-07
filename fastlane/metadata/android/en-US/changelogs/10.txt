@@ -1,0 +1,2 @@
+• E-ink mode: swiping now turns the page instantly instead of sliding it across the screen.
+• Fixed "Read to X% on another device" sometimes appearing after turning back a few pages, offering the page you had just left.
