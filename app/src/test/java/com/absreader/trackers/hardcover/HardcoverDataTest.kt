@@ -198,4 +198,21 @@ class HardcoverDataTest {
         assertFalse("progress_pages" in fresh)
         assertFalse("edition_id" in fresh)
     }
+
+    @Test fun `journal positions use pages like Hardcover's own quotes`() {
+        val p = HardcoverData.journalPosition(0.2637, 416)!!
+        assertEquals(JsonPrimitive("pages"), p["type"])
+        assertEquals(JsonPrimitive(110), p["value"])
+        assertEquals(26.37, (p["percent"] as JsonPrimitive).content.toDouble(), 1e-9)
+        assertEquals(JsonPrimitive(416), p["possible"])
+        // The first and last pages, and nothing without a page count.
+        assertEquals(JsonPrimitive(1), HardcoverData.journalPosition(0.0, 300)!!["value"])
+        assertEquals(JsonPrimitive(300), HardcoverData.journalPosition(1.4, 300)!!["value"])
+        assertNull(HardcoverData.journalPosition(0.5, null))
+        assertNull(HardcoverData.journalPosition(0.5, 0))
+
+        val input = HardcoverData.journalInput(10, null, JournalEntry("quote", "Q"), JournalPrivacy.Private, p)
+        assertEquals(p, (input["metadata"] as JsonObject)["position"])
+        assertFalse("metadata" in HardcoverData.journalInput(10, null, JournalEntry("quote", "Q"), JournalPrivacy.Private))
+    }
 }

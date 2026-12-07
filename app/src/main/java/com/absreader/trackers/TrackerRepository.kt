@@ -5,6 +5,7 @@ import com.absreader.data.db.ProgressDao
 import com.absreader.data.db.TrackerLinkDao
 import com.absreader.data.db.TrackerLinkEntity
 import com.absreader.data.db.AnnotationDao
+import com.absreader.trackers.hardcover.HardcoverData
 import com.absreader.trackers.hardcover.HardcoverService
 import com.absreader.trackers.hardcover.HardcoverStatus
 import com.absreader.trackers.hardcover.HardcoverTracker
@@ -277,11 +278,12 @@ class TrackerRepository internal constructor(
             }
             try {
                 val journalId = a.journalId
+                val position = HardcoverData.journalPosition(a.progression, link.pages)
                 if (journalId != null) {
-                    service.updateJournal(journalId, entry, privacy)
+                    service.updateJournal(journalId, entry, privacy, position)
                     dao.markJournalPosted(a.id, a.updatedAt, journalId)
                 } else {
-                    val id = service.postJournal(bookId, link.editionId?.toIntOrNull(), entry, privacy)
+                    val id = service.postJournal(bookId, link.editionId?.toIntOrNull(), entry, privacy, position)
                     dao.markJournalPosted(a.id, a.updatedAt, id)
                 }
             } catch (e: CancellationException) {

@@ -201,6 +201,10 @@ class HardcoverSyncTest {
         assertEquals("quote", posted["event"]!!.jsonPrimitive.content)
         assertEquals("100", posted["book_id"]!!.jsonPrimitive.content)
         assertEquals("3", posted["privacy_setting_id"]!!.jsonPrimitive.content)
+        // Page 120 of the matched edition's 600.
+        val position = posted["metadata"]!!.jsonObject["position"]!!.jsonObject
+        assertEquals("120", position["value"]!!.jsonPrimitive.content)
+        assertEquals("600", position["possible"]!!.jsonPrimitive.content)
         val saved = db.annotationDao().get(id)!!
         assertEquals(501L, saved.journalId)
         assertFalse(saved.journalPending)
@@ -210,6 +214,7 @@ class HardcoverSyncTest {
         val edited = calls("update_reading_journal(").single().second
         assertEquals("501", edited["id"]!!.jsonPrimitive.content)
         assertEquals("note", edited["o"]!!.jsonObject["event"]!!.jsonPrimitive.content)
+        assertEquals("120", edited["o"]!!.jsonObject["metadata"]!!.jsonObject["position"]!!.jsonObject["value"]!!.jsonPrimitive.content)
 
         annotations.delete(id)
         repo.pushAll()

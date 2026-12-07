@@ -122,21 +122,23 @@ class HardcoverService @Inject constructor(private val hardcover: HardcoverTrack
     // region Reading journal
 
     /** Posts a journal entry and returns its id. */
-    suspend fun postJournal(bookId: Int, editionId: Int?, entry: JournalEntry, privacy: JournalPrivacy): Long {
+    /** [position] is from [HardcoverData.journalPosition]: where in the book the highlight is. */
+    suspend fun postJournal(bookId: Int, editionId: Int?, entry: JournalEntry, privacy: JournalPrivacy, position: JsonObject? = null): Long {
         val result = hardcover.graphql(POST_JOURNAL, buildJsonObject {
-            put("o", HardcoverData.journalInput(bookId, editionId, entry, privacy))
+            put("o", HardcoverData.journalInput(bookId, editionId, entry, privacy, position))
         }).obj("insert_reading_journal") as? JsonObject
         HardcoverData.journalErrors(result)?.let { throw TrackerException.Failed("Hardcover: $it") }
         return result?.int("id")?.toLong() ?: throw TrackerException.Failed("Hardcover didn't save the journal entry.")
     }
 
-    suspend fun updateJournal(journalId: Long, entry: JournalEntry, privacy: JournalPrivacy) {
+    suspend fun updateJournal(journalId: Long, entry: JournalEntry, privacy: JournalPrivacy, position: JsonObject? = null) {
         val result = hardcover.graphql(UPDATE_JOURNAL, buildJsonObject {
             put("id", journalId)
             put("o", buildJsonObject {
                 put("event", entry.event)
                 put("entry", entry.text)
                 put("privacy_setting_id", privacy.id)
+                position?.let { put("metadata", buildJsonObject { put("position", it) }) }
             })
         }).obj("update_reading_journal") as? JsonObject
         HardcoverData.journalErrors(result)?.let { throw TrackerException.Failed("Hardcover: $it") }
@@ -396,13 +398,31 @@ internal object HardcoverData {
         }.toMap(),
     )
 
-    fun journalInput(bookId: Int, editionId: Int?, entry: JournalEntry, privacy: JournalPrivacy): JsonObject = buildJsonObject {
-        put("book_id", bookId)
-        editionId?.let { put("edition_id", it) }
-        put("event", entry.event)
-        put("entry", entry.text)
-        put("privacy_setting_id", privacy.id)
-        put("tags", JsonArray(emptyList()))
+    fun journalInput(bookId: Int, editionId: Int?, entry: JournalEntry, privacy: JournalPrivacy, position: JsonObject? = null): JsonObject =
+        buildJsonObject {
+            put("book_id", bookId)
+            editionId?.let { put("edition_id", it) }
+            put("event", entry.event)
+            put("entry", entry.text)
+            put("privacy_setting_id", privacy.id)
+            put("tags", JsonArray(emptyList()))
+            position?.let { put("metadata", buildJsonObject { put("position", it) }) }
+        }
+
+    /**
+     * Where a highlight sits, as Hardcover's own quotes record it: the page, the percentage (0 to
+     * 100) and the edition's page count. Null when the page count isn't known.
+     */
+    fun journalPosition(progression: Double, pages: Int?): JsonObject? {
+        if (pages == null || pages <= 0 || progression.isNaN()) return null
+        val fraction = progression.coerceIn(0.0, 1.0)
+        return buildJsonObject {
+            put("type", "pages")
+            // The page the position falls on; the tolerance keeps exact page ends on their own page.
+            put("value", kotlin.math.ceil(fraction * pages - 1e-6).toInt().coerceIn(1, pages))
+            put("percent", fraction * 100)
+            put("possible", pages)
+        }
     }
 
     fun journalErrors(result: JsonObject?): String? =
