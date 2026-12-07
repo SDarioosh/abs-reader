@@ -1,5 +1,7 @@
 package com.absreader.feature.stats
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Refresh
 import com.absreader.ui.theme.einkCardBorder
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -154,7 +156,7 @@ fun StatsScreen(
                 actions = {
                     if (hc !is HardcoverStatsState.NotConnected) {
                         androidx.compose.material3.IconButton(onClick = { viewModel.refresh(force = true) }) {
-                            androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Outlined.Refresh, "Refresh")
+                            androidx.compose.material3.Icon(Icons.Outlined.Refresh, "Refresh")
                         }
                     }
                 },

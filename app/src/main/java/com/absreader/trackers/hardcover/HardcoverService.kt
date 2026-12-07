@@ -38,20 +38,19 @@ class HardcoverService @Inject constructor(private val hardcover: HardcoverTrack
 
     /** Puts the book on a shelf, adding it to the library first if needed. Returns the entry id. */
     suspend fun setStatus(bookId: Int, editionId: Int?, statusId: Int): Int {
-        val existing = entry(bookId)
+        val existing = entry(bookId) ?: return with(hardcover) {
+            graphql(
+                INSERT_USER_BOOK,
+                buildJsonObject {
+                    put("o", buildJsonObject {
+                        put("book_id", bookId)
+                        put("status_id", statusId)
+                        editionId?.let { put("edition_id", it) }
+                    })
+                },
+            ).mutationResult("insert_user_book").int("id") ?: throw TrackerException.Failed("Hardcover didn't add the book.")
+        }
         with(hardcover) {
-            if (existing == null) {
-                return graphql(
-                    INSERT_USER_BOOK,
-                    buildJsonObject {
-                        put("o", buildJsonObject {
-                            put("book_id", bookId)
-                            put("status_id", statusId)
-                            editionId?.let { put("edition_id", it) }
-                        })
-                    },
-                ).mutationResult("insert_user_book").int("id") ?: throw TrackerException.Failed("Hardcover didn't add the book.")
-            }
             if (existing.statusId != statusId) {
                 graphql(UPDATE_USER_BOOK, buildJsonObject {
                     put("id", existing.userBookId)
