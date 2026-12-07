@@ -1,0 +1,3 @@
+• Hardcover: rate and review books when you finish them, post highlights to your reading journal, and see shelves, lists, goals and book details. Stats come from Hardcover, so they match on every device. Reconnect Hardcover in Settings to allow these.
+• E-ink mode: swiping turns the page instantly.
+• Fixed "Read to X% on another device" sometimes appearing after turning back a few pages.
