@@ -281,8 +281,9 @@ private fun WeekChart(stats: ReadingStats) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.Bottom,
             ) {
+                val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
                 days.forEach { day ->
-                    val label = day.date.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault())
+                    val label = day.date.dayOfWeek.getDisplayName(TextStyle.SHORT, locale)
                     Column(
                         Modifier
                             .weight(1f)

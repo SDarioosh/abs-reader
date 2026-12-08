@@ -69,6 +69,10 @@ interface BookDao {
     @Query("SELECT * FROM books WHERE accountId = :accountId AND itemId = :itemId")
     fun observe(accountId: String, itemId: String): Flow<BookEntity?>
 
+    /** The book opened in the reader most recently. */
+    @Query("SELECT * FROM books WHERE accountId = :accountId AND lastOpenedAt IS NOT NULL ORDER BY lastOpenedAt DESC LIMIT 1")
+    suspend fun lastOpened(accountId: String): BookEntity?
+
     @Upsert
     suspend fun upsert(book: BookEntity)
 

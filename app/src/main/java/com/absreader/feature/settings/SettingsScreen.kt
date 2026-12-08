@@ -164,7 +164,7 @@ class SettingsViewModel @Inject constructor(
     fun setDynamicColor(enabled: Boolean) = viewModelScope.launch { settings.setDynamicColor(enabled) }
     val einkMode = settings.einkMode.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), com.absreader.ui.theme.EInk.isEInkDevice)
     fun setEInkMode(enabled: Boolean) = viewModelScope.launch { settings.setEInkMode(enabled) }
-    val sleepCoverOn = settings.sleepCoverFolder.mapLatest { it != null }
+    val sleepCoverOn = sleepCover.isOn
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
     suspend fun enableSleepCover(tree: android.net.Uri): String? = sleepCover.enable(tree)
     fun disableSleepCover() = viewModelScope.launch { sleepCover.disable() }
@@ -215,7 +215,7 @@ fun SettingsScreen(
         val tree = result.data?.data ?: return@rememberLauncherForActivityResult
         scope.launch {
             val error = viewModel.enableSleepCover(tree)
-            val message = error ?: "Done. The next book you open will show on the sleep screen."
+            val message = error ?: "Done. The book you're reading shows when the device sleeps."
             android.widget.Toast.makeText(appContext, message, android.widget.Toast.LENGTH_LONG).show()
         }
     }

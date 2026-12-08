@@ -27,6 +27,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -45,6 +46,8 @@ import javax.inject.Singleton
 class SleepCover @Inject constructor(
     @ApplicationContext private val context: Context,
     private val settings: SettingsRepository,
+    private val accounts: com.absreader.data.AccountRepository,
+    private val books: com.absreader.data.db.BookDao,
 ) {
     private val lock = Mutex()
 
@@ -52,6 +55,9 @@ class SleepCover @Inject constructor(
     val isSupported: Boolean by lazy {
         runCatching { Settings.System.getString(context.contentResolver, "sleep_screen_mode") != null }.getOrDefault(false)
     }
+
+    /** Whether the sleep cover is on: turned on, and the app still has access to the folder. */
+    val isOn: kotlinx.coroutines.flow.Flow<Boolean> = settings.sleepCoverFolder.map { it != null && hasAccess(Uri.parse(it)) }
 
     /** A picker intent that opens on the Sleep folder, for granting access. */
     fun pickFolderIntent(): Intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
@@ -63,19 +69,33 @@ class SleepCover @Inject constructor(
      * on success; any other folder is refused, since the device only reads the Sleep folder.
      */
     suspend fun enable(tree: Uri): String? {
-        if (tree.authority != AUTHORITY || DocumentsContract.getTreeDocumentId(tree) != SLEEP_DOC_ID) {
+        val docId = runCatching { DocumentsContract.getTreeDocumentId(tree) }.getOrNull()
+        if (tree.authority != AUTHORITY || !docId.equals(SLEEP_DOC_ID, ignoreCase = true)) {
             return "Pick the folder named Sleep in the device's main storage."
         }
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         runCatching { context.contentResolver.takePersistableUriPermission(tree, flags) }
             .onFailure { return "Couldn't get access to the Sleep folder." }
         settings.setSleepCoverFolder(tree.toString())
+        showLatest()
         return null
+    }
+
+    /** Shows the book opened most recently (else the latest one in progress), so turning this on takes effect right away. */
+    private suspend fun showLatest() {
+        val (account, client) = accounts.activeClient() ?: return
+        val (itemId, title, author) = books.lastOpened(account.id)?.let { Triple(it.itemId, it.title, it.author) }
+            ?: books.observeContinueReading(account.id, limit = 1).first().firstOrNull()?.let { Triple(it.itemId, it.title, it.author) }
+            ?: return
+        show(itemId, title, author, client.coverUrl(itemId, COVER_WIDTH)) { null }
     }
 
     /** Turns the sleep cover off: removes the app's image and gives the folder access back. */
     suspend fun disable() = lock.withLock {
-        val tree = folder() ?: return@withLock
+        // Turn it off even if the folder access is already gone, or the switch would stay stuck on.
+        val tree = settings.sleepCoverFolder.first()?.let(Uri::parse)
+        settings.setSleepCoverFolder(null)
+        if (tree == null || !hasAccess(tree)) return@withLock
         withContext(Dispatchers.IO) {
             runCatching { findFile(context.contentResolver, tree)?.let { DocumentsContract.deleteDocument(context.contentResolver, it) } }
             runCatching {
@@ -84,7 +104,6 @@ class SleepCover @Inject constructor(
                 )
             }
         }
-        settings.setSleepCoverFolder(null)
     }
 
     /**
@@ -111,9 +130,11 @@ class SleepCover @Inject constructor(
 
     private suspend fun folder(): Uri? {
         val uri = settings.sleepCoverFolder.first()?.let(Uri::parse) ?: return null
-        val granted = context.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isWritePermission }
-        return uri.takeIf { granted }
+        return uri.takeIf { hasAccess(it) }
     }
+
+    private fun hasAccess(tree: Uri): Boolean =
+        context.contentResolver.persistedUriPermissions.any { it.uri == tree && it.isWritePermission }
 
     /** The screen's size in portrait; the device rotates the image itself in landscape. */
     private fun screenSize(): Pair<Int, Int> {
@@ -185,7 +206,7 @@ class SleepCover @Inject constructor(
     private fun write(tree: Uri, page: Bitmap) {
         val resolver = context.contentResolver
         val file = findFile(resolver, tree)
-            ?: DocumentsContract.createDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(tree, SLEEP_DOC_ID), "image/jpeg", FILE_NAME)
+            ?: DocumentsContract.createDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree)), "image/jpeg", FILE_NAME)
             ?: error("Couldn't create $FILE_NAME")
         resolver.openOutputStream(file, "wt").use { out ->
             checkNotNull(out) { "Couldn't write $FILE_NAME" }
@@ -195,7 +216,7 @@ class SleepCover @Inject constructor(
 
     /** The app's image in the Sleep folder, if it's there. */
     private fun findFile(resolver: ContentResolver, tree: Uri): Uri? {
-        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, SLEEP_DOC_ID)
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
         resolver.query(
             children, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
             null, null, null,
@@ -207,11 +228,13 @@ class SleepCover @Inject constructor(
         return null
     }
 
-    private companion object {
-        const val TAG = "SleepCover"
-        const val AUTHORITY = "com.android.externalstorage.documents"
-        const val SLEEP_DOC_ID = "primary:Sleep"
+    companion object {
+        /** Width to ask the server for: about a full e-reader screen. */
+        const val COVER_WIDTH = 1400
+        private const val TAG = "SleepCover"
+        private const val AUTHORITY = "com.android.externalstorage.documents"
+        private const val SLEEP_DOC_ID = "primary:Sleep"
         /** The device only shows names ending in a lowercase .jpg or .png. */
-        const val FILE_NAME = "abs-reader-cover.jpg"
+        private const val FILE_NAME = "abs-reader-cover.jpg"
     }
 }
