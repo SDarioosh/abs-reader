@@ -1,0 +1,2 @@
+• Book cover on the sleep screen, like a Kindle, on MobiScribe and other e-readers that show images from the Sleep folder. Turn it on in Settings › Appearance.
+• Fixed month and weekday labels in Stats not following a change of language.
