@@ -52,6 +52,8 @@ Rendering is done by the [Readium Kotlin Toolkit](https://github.com/readium/kot
   not counted.
 - "Continue reading" home-screen widget: your current book (or three on a wide widget) with cover
   and progress; tap to open it in the reader.
+- Book cover on the sleep screen, like a Kindle, on MobiScribe and other Netronix-made readers that
+  show images from the `Sleep` folder: turn it on in Settings › Appearance and pick that folder.
 - Accessibility: one spoken description per book tile, labelled theme and color swatches, and
   previous/next page buttons in the reader for TalkBack users.
 - Progress sync with Audiobookshelf:
@@ -170,6 +172,7 @@ app/src/main/java/com/absreader/
   trackers/    Hardcover sync (API token or OAuth, GraphQL)
   net/         Per-server TLS pinning and custom headers
   widget/      Continue-reading home-screen widget
+  sleep/       Book cover for the device's sleep screen (Netronix readers)
   download/    Offline downloads
   feature/     Compose screens: login, library, book details, downloads, stats, settings
   reader/      Readium-based reader activity and its UI

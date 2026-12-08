@@ -35,6 +35,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.readium.adapter.pdfium.document.PdfiumDocumentFactory
 import org.readium.r2.shared.publication.Locator
+import org.readium.r2.shared.publication.services.cover
 import org.readium.r2.shared.publication.services.positions
 import org.readium.r2.shared.util.asset.AssetRetriever
 import org.readium.r2.shared.util.getOrElse
@@ -68,6 +69,8 @@ class ReaderViewModel @Inject constructor(
     private val trackers: com.absreader.trackers.TrackerRepository,
     private val trackerCredentials: com.absreader.trackers.TrackerCredentials,
     private val hardcover: com.absreader.trackers.hardcover.HardcoverService,
+    private val sleepCover: com.absreader.sleep.SleepCover,
+    @com.absreader.di.ApplicationScope private val appScope: kotlinx.coroutines.CoroutineScope,
 ) : ViewModel() {
     private val itemId: String = checkNotNull(savedState[ReaderActivity.EXTRA_ITEM_ID])
 
@@ -401,6 +404,7 @@ class ReaderViewModel @Inject constructor(
             sessions.get(account.id, itemId)?.let {
                 acquired = sessions.acquire(it)
                 _state.value = ReaderState.Ready(acquired!!)
+                showSleepCover(acquired!!, client)
                 return
             }
             val book = books.get(account.id, itemId) ?: error("This book isn't on the device.")
@@ -433,10 +437,28 @@ class ReaderViewModel @Inject constructor(
             books.markOpened(account.id, itemId)
             viewModelScope.launch { runCatching { trackers.autoMatch(account.id, itemId) } }
             _state.value = ReaderState.Ready(shared)
+            showSleepCover(shared, client)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             _state.value = ReaderState.Error(e.message ?: "Couldn't open this book.")
+        }
+    }
+
+    /** Puts this book's cover on the device's sleep screen, if that's turned on. */
+    private fun showSleepCover(session: ReaderSession, client: com.absreader.sync.abs.AbsClient) {
+        // Outlives this screen, so closing the book right away doesn't cancel it. Holds the session
+        // meanwhile so the publication stays open for the fallback cover.
+        val held = sessions.acquire(session)
+        appScope.launch {
+            try {
+                val author = books.get(session.accountId, session.itemId)?.author
+                sleepCover.show(session.itemId, session.title, author, client.coverUrl(session.itemId, com.absreader.sleep.SleepCover.COVER_WIDTH)) {
+                    held.publication.cover()
+                }
+            } finally {
+                sessions.release(held)
+            }
         }
     }
 

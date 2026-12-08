@@ -139,9 +139,10 @@ private fun MonthChart(stats: HardcoverStats) {
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.Bottom,
             ) {
+                val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
                 months.forEachIndexed { i, count ->
-                    val label = Month.of(i + 1).getDisplayName(TextStyle.NARROW, Locale.getDefault())
-                    val full = Month.of(i + 1).getDisplayName(TextStyle.FULL, Locale.getDefault())
+                    val label = Month.of(i + 1).getDisplayName(TextStyle.NARROW, locale)
+                    val full = Month.of(i + 1).getDisplayName(TextStyle.FULL, locale)
                     Column(
                         Modifier
                             .weight(1f)

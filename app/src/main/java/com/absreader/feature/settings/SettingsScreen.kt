@@ -73,6 +73,7 @@ class SettingsViewModel @Inject constructor(
     private val downloads: com.absreader.download.Downloads,
     private val progress: com.absreader.sync.ProgressRepository,
     val updater: com.absreader.update.AppUpdater,
+    val sleepCover: com.absreader.sleep.SleepCover,
 ) : ViewModel() {
     val autoCheckUpdates = settings.autoCheckUpdates.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
     fun setAutoCheckUpdates(enabled: Boolean) = viewModelScope.launch { settings.setAutoCheckUpdates(enabled) }
@@ -163,6 +164,10 @@ class SettingsViewModel @Inject constructor(
     fun setDynamicColor(enabled: Boolean) = viewModelScope.launch { settings.setDynamicColor(enabled) }
     val einkMode = settings.einkMode.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), com.absreader.ui.theme.EInk.isEInkDevice)
     fun setEInkMode(enabled: Boolean) = viewModelScope.launch { settings.setEInkMode(enabled) }
+    val sleepCoverOn = sleepCover.isOn
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+    suspend fun enableSleepCover(tree: android.net.Uri): String? = sleepCover.enable(tree)
+    fun disableSleepCover() = viewModelScope.launch { sleepCover.disable() }
     fun switchTo(account: AccountEntity) = viewModelScope.launch { accounts.switchTo(account.id) }
 
     /** Returns true if no accounts remain. */
@@ -202,6 +207,18 @@ fun SettingsScreen(
     val updateState by viewModel.updater.state.collectAsStateWithLifecycle()
     val autoCheckUpdates by viewModel.autoCheckUpdates.collectAsStateWithLifecycle()
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val sleepCoverOn by viewModel.sleepCoverOn.collectAsStateWithLifecycle()
+    val appContext = androidx.compose.ui.platform.LocalContext.current
+    val pickSleepFolder = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val tree = result.data?.data ?: return@rememberLauncherForActivityResult
+        scope.launch {
+            val error = viewModel.enableSleepCover(tree)
+            val message = error ?: "Done. The book you're reading shows when the device sleeps."
+            android.widget.Toast.makeText(appContext, message, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
 
     Scaffold(modifier = modifier, topBar = { TopAppBar(title = { Text("Settings") }) }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())) {
@@ -302,6 +319,25 @@ fun SettingsScreen(
                 },
                 trailingContent = { Switch(checked = dynamic, onCheckedChange = viewModel::setDynamicColor, enabled = !eink) },
             )
+            if (viewModel.sleepCover.isSupported) {
+                ListItem(
+                    headlineContent = { Text("Book cover on sleep screen") },
+                    supportingContent = {
+                        Text(
+                            "Show the cover of the book you're reading when the device sleeps. " +
+                                "To turn it on, pick the Sleep folder. Other images in that folder take turns with the cover.",
+                        )
+                    },
+                    trailingContent = {
+                        Switch(
+                            checked = sleepCoverOn,
+                            onCheckedChange = { on ->
+                                if (on) pickSleepFolder.launch(viewModel.sleepCover.pickFolderIntent()) else viewModel.disableSleepCover()
+                            },
+                        )
+                    },
+                )
+            }
             HorizontalDivider()
 
             SectionHeader("Reading trackers")

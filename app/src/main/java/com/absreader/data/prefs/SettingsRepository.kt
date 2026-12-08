@@ -112,6 +112,13 @@ class SettingsRepository @Inject constructor(
         store.edit { it[SKIPPED_UPDATE] = version }
     }
 
+    /** The Sleep folder (a document tree URI) the sleep cover is written to; null when it's off. */
+    val sleepCoverFolder: Flow<String?> = store.data.map { it[SLEEP_COVER_FOLDER] }.distinctUntilChanged()
+
+    suspend fun setSleepCoverFolder(uri: String?) {
+        store.edit { if (uri == null) it.remove(SLEEP_COVER_FOLDER) else it[SLEEP_COVER_FOLDER] = uri }
+    }
+
     private fun Preferences.readerSettings(): ReaderSettings =
         this[READER]?.let { runCatching { json.decodeFromString<ReaderSettings>(it) }.getOrNull() } ?: ReaderSettings()
 
@@ -126,5 +133,6 @@ class SettingsRepository @Inject constructor(
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val LAST_UPDATE_CHECK = longPreferencesKey("last_update_check")
         val SKIPPED_UPDATE = stringPreferencesKey("skipped_update_version")
+        val SLEEP_COVER_FOLDER = stringPreferencesKey("sleep_cover_folder")
     }
 }

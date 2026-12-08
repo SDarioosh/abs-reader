@@ -17,8 +17,8 @@ android {
         applicationId = "com.absreader"
         minSdk = 26
         targetSdk = 36
-        versionCode = 11
-        versionName = "0.9.0"
+        versionCode = 12
+        versionName = "0.9.1"
 
         // Hardcover OAuth client id ("Mobile, desktop, or CLI" app with redirect URI
         // absreader://oauth/hardcover). Public by design (PKCE, no secret). Set it in
