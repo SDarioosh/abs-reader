@@ -20,10 +20,11 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
-import okhttp3.mockwebserver.Dispatcher
-import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
-import okhttp3.mockwebserver.RecordedRequest
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import okhttp3.Headers.Companion.headersOf
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -58,7 +59,7 @@ class AccountReauthTest {
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries().build()
         server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path?.substringBefore('?')) {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
                 "/status" -> ok("""{"isInit":true,"serverVersion":"2.26.0"}""")
                 "/login" -> {
                     synchronized(logins) { logins += request }
@@ -68,14 +69,14 @@ class AccountReauthTest {
                     )
                 }
                 // The old refresh token has expired on the server.
-                "/auth/refresh" -> MockResponse().setResponseCode(401).setBody("""{"error":"Invalid refresh token"}""")
+                "/auth/refresh" -> MockResponse(code = 401, body = """{"error":"Invalid refresh token"}""")
                 "/api/libraries" ->
-                    if (request.getHeader("Authorization") == "Bearer $validAccess") ok("""{"libraries":[]}""")
-                    else MockResponse().setResponseCode(401).setBody("Unauthorized")
-                else -> MockResponse().setResponseCode(404)
+                    if (request.headers["Authorization"] == "Bearer $validAccess") ok("""{"libraries":[]}""")
+                    else MockResponse(code = 401, body = "Unauthorized")
+                else -> MockResponse(code = 404)
             }
         }
-        server.start()
+        server.start(java.net.InetAddress.getByName("localhost"), 0)
         val baseUrl = server.url("/").toString().trimEnd('/')
         val base = OkHttpClient()
         accounts = AccountRepository(
@@ -99,12 +100,12 @@ class AccountReauthTest {
     }
 
     @After fun tearDown() {
-        server.shutdown()
+        server.close()
         db.close()
         scope.cancel()
     }
 
-    private fun ok(body: String) = MockResponse().setResponseCode(200).setHeader("Content-Type", "application/json").setBody(body)
+    private fun ok(body: String) = MockResponse(code = 200, headers = headersOf("Content-Type", "application/json"), body = body)
 
     private suspend fun account(): AccountEntity = requireNotNull(db.accountDao().get(accountId))
 
@@ -131,7 +132,7 @@ class AccountReauthTest {
         assertTrue(db.progressDao().get(accountId, "book1")?.dirty == true)
         assertFalse(accountId in accounts.expiredAccountIds.value)
         // The account's custom headers went with the sign-in.
-        assertEquals("secret", synchronized(logins) { logins.single() }.getHeader("X-Proxy-Key"))
+        assertEquals("secret", synchronized(logins) { logins.single() }.headers["X-Proxy-Key"])
         // And requests work again with the new token.
         assertEquals(emptyList<Any>(), accounts.client(after).libraries())
     }
