@@ -60,9 +60,11 @@ fun LibraryScreen(
     openFiltered: (kind: String, id: String, title: String, libraryId: String?) -> Unit,
     readBook: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onSignInAgain: (accountId: String) -> Unit = {},
     viewModel: LibraryViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val signInExpired by viewModel.signInExpired.collectAsStateWithLifecycle()
     val books by viewModel.books.collectAsStateWithLifecycle()
     val continueReading by viewModel.continueReading.collectAsStateWithLifecycle()
 
@@ -109,6 +111,12 @@ fun LibraryScreen(
             ) {
                 val mode = if (state.query.isNotBlank()) LibraryMode.Books else state.mode
                 when {
+                    state.error != null && books.isEmpty() && signInExpired ->
+                        MessageState(
+                            "Your sign-in expired. Sign in again to see your library. Your downloads are still here.",
+                            actionLabel = "Sign in again",
+                            onAction = { viewModel.activeAccountId()?.let(onSignInAgain) },
+                        )
                     state.error != null && books.isEmpty() ->
                         MessageState(state.error!!, actionLabel = "Try again", onAction = viewModel::refresh)
                     state.loading && books.isEmpty() && state.series.isEmpty() && state.authors.isEmpty() ->

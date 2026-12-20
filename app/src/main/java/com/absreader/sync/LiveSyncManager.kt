@@ -63,9 +63,21 @@ class LiveSyncManager @Inject constructor(
                 override fun onStop(owner: LifecycleOwner) { foreground.value = false }
             })
         }
-        combine(foreground, accounts.activeAccount) { fg, account -> account.takeIf { fg } }
-            .distinctUntilChanged { a, b -> a?.id == b?.id }
-            .onEach { account -> if (account == null) disconnect() else connect(account) }
+        // Reconnect when the account changes, and once it signs in again after its sign-in expired.
+        combine(foreground, accounts.activeAccount, accounts.activeSignInExpired) { fg, account, expired ->
+            account?.takeIf { fg }?.let { it to expired }
+        }
+            .distinctUntilChanged { a, b -> a?.first?.id == b?.first?.id && a?.second == b?.second }
+            .onEach { pair ->
+                when {
+                    pair == null -> disconnect()
+                    pair.second -> {
+                        disconnect()
+                        _status.value = Status.AuthFailed
+                    }
+                    else -> connect(pair.first)
+                }
+            }
             .launchIn(scope)
     }
 

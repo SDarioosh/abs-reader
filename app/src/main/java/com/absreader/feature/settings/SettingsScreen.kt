@@ -13,6 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Login
 import androidx.compose.material.icons.outlined.Logout
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.SystemUpdate
@@ -134,6 +135,8 @@ class SettingsViewModel @Inject constructor(
     }
 
     val account = accounts.activeAccount
+    /** Accounts that have to sign in again. */
+    val expiredAccountIds = accounts.expiredAccountIds
     val allAccounts = accounts.accounts.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val appTheme = settings.appTheme.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppTheme.System)
     val dynamicColor = settings.dynamicColor.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
@@ -187,9 +190,11 @@ fun SettingsScreen(
     addAccount: () -> Unit,
     onSignedOut: () -> Unit,
     modifier: Modifier = Modifier,
+    signInAgain: (accountId: String) -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val account by viewModel.account.collectAsStateWithLifecycle()
+    val expiredIds by viewModel.expiredAccountIds.collectAsStateWithLifecycle()
     val accounts by viewModel.allAccounts.collectAsStateWithLifecycle()
     val theme by viewModel.appTheme.collectAsStateWithLifecycle()
     val dynamic by viewModel.dynamicColor.collectAsStateWithLifecycle()
@@ -227,9 +232,23 @@ fun SettingsScreen(
                 ListItem(
                     leadingContent = { Icon(Icons.Outlined.AccountCircle, null) },
                     headlineContent = { Text(a.username) },
-                    supportingContent = { Text(listOfNotNull(a.serverUrl, a.serverVersion?.let { "v$it" }).joinToString(" · ")) },
+                    supportingContent = {
+                        Column {
+                            Text(listOfNotNull(a.serverUrl, a.serverVersion?.let { "v$it" }).joinToString(" · "))
+                            if (a.id in expiredIds) Text("Sign-in expired", color = MaterialTheme.colorScheme.error)
+                        }
+                    },
                     trailingContent = { if (a.id == account?.id) Icon(Icons.Filled.Check, "Active account") },
                     modifier = Modifier.clickable { viewModel.switchTo(a) },
+                )
+            }
+            // Offered whenever the session may be gone, including when only live updates were refused.
+            account?.takeIf { it.id in expiredIds || liveStatus == com.absreader.sync.LiveSyncManager.Status.AuthFailed }?.let { a ->
+                ListItem(
+                    leadingContent = { Icon(Icons.Outlined.Login, null) },
+                    headlineContent = { Text("Sign in again") },
+                    supportingContent = { Text("Signs ${a.username} back in. Downloads, progress and settings are kept.") },
+                    modifier = Modifier.clickable { signInAgain(a.id) },
                 )
             }
             ListItem(

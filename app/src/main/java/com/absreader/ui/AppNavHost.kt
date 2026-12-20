@@ -1,5 +1,6 @@
 package com.absreader.ui
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
@@ -34,7 +35,8 @@ import com.absreader.feature.stats.StatsScreen
 import com.absreader.reader.ReaderActivity
 import kotlinx.serialization.Serializable
 
-@Serializable data object LoginRoute
+/** Sign-in. With [accountId], signs that existing account in again instead of adding one. */
+@Serializable data class LoginRoute(val accountId: String? = null)
 @Serializable data object HomeRoute
 @Serializable data class BookRoute(val itemId: String)
 @Serializable data class ShelfRoute(val statusId: Int)
@@ -43,13 +45,20 @@ import kotlinx.serialization.Serializable
 @Composable
 fun AppNavHost(startSignedIn: Boolean, nav: NavHostController = rememberNavController()) {
     val context = LocalContext.current
-    NavHost(nav, startDestination = if (startSignedIn) HomeRoute else LoginRoute) {
-        composable<LoginRoute> {
+    NavHost(nav, startDestination = if (startSignedIn) HomeRoute else LoginRoute()) {
+        composable<LoginRoute> { entry ->
+            val reauthId = entry.toRoute<LoginRoute>().accountId
             LoginScreen(
                 onSignedIn = {
-                    nav.navigate(HomeRoute) { popUpTo(LoginRoute) { inclusive = true } }
+                    // Signing in again returns to where the user was; a new sign-in starts at home.
+                    if (reauthId != null && nav.previousBackStackEntry != null) {
+                        nav.popBackStack()
+                    } else {
+                        nav.navigate(HomeRoute) { popUpTo<LoginRoute> { inclusive = true } }
+                    }
                 },
                 onBack = if (nav.previousBackStackEntry != null) ({ nav.popBackStack() }) else null,
+                reauthAccountId = reauthId,
             )
         }
         composable<HomeRoute> {
@@ -57,10 +66,11 @@ fun AppNavHost(startSignedIn: Boolean, nav: NavHostController = rememberNavContr
                 openBook = { nav.navigate(BookRoute(it)) },
                 openFiltered = { kind, id, title, libraryId -> nav.navigate(FilteredRoute(kind, id, title, libraryId)) },
                 readBook = { context.startActivity(ReaderActivity.intent(context, it)) },
-                addAccount = { nav.navigate(LoginRoute) },
+                addAccount = { nav.navigate(LoginRoute()) },
+                signInAgain = { nav.navigate(LoginRoute(it)) },
                 openShelf = { nav.navigate(ShelfRoute(it)) },
                 onSignedOut = {
-                    nav.navigate(LoginRoute) { popUpTo(HomeRoute) { inclusive = true } }
+                    nav.navigate(LoginRoute()) { popUpTo(HomeRoute) { inclusive = true } }
                 },
             )
         }
@@ -106,30 +116,35 @@ private fun HomeScreen(
     openFiltered: (kind: String, id: String, title: String, libraryId: String?) -> Unit,
     readBook: (String) -> Unit,
     addAccount: () -> Unit,
+    signInAgain: (accountId: String) -> Unit,
     openShelf: (Int) -> Unit,
     onSignedOut: () -> Unit,
 ) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     Scaffold(
         bottomBar = {
-            NavigationBar {
-                Tab.entries.forEachIndexed { index, t ->
-                    NavigationBarItem(
-                        selected = tab == index,
-                        onClick = { tab = index },
-                        icon = { Icon(t.icon, contentDescription = null) },
-                        label = { Text(t.label) },
-                    )
+            Column {
+                // Above the tabs, so it shows on every tab until the account signs in again.
+                SignInExpiredBanner(onSignInAgain = signInAgain)
+                NavigationBar {
+                    Tab.entries.forEachIndexed { index, t ->
+                        NavigationBarItem(
+                            selected = tab == index,
+                            onClick = { tab = index },
+                            icon = { Icon(t.icon, contentDescription = null) },
+                            label = { Text(t.label) },
+                        )
+                    }
                 }
             }
         },
     ) { padding ->
         val modifier = Modifier.padding(bottom = padding.calculateBottomPadding())
         when (Tab.entries[tab]) {
-            Tab.Library -> LibraryScreen(openBook, openFiltered, readBook, modifier)
+            Tab.Library -> LibraryScreen(openBook, openFiltered, readBook, modifier, onSignInAgain = signInAgain)
             Tab.Downloads -> DownloadsScreen(openBook, readBook, modifier)
             Tab.Stats -> StatsScreen(openBook, openShelf, modifier)
-            Tab.Settings -> SettingsScreen(addAccount, onSignedOut, modifier)
+            Tab.Settings -> SettingsScreen(addAccount, onSignedOut, modifier, signInAgain = signInAgain)
         }
     }
 }

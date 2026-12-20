@@ -126,6 +126,11 @@ class LibraryViewModel @Inject constructor(
     val state: StateFlow<LibraryUiState> = _state.asStateFlow()
 
     private val account: StateFlow<AccountEntity?> = accounts.activeAccount
+
+    /** The active account has to sign in again before the library can load. */
+    val signInExpired: StateFlow<Boolean> = accounts.activeSignInExpired
+
+    fun activeAccountId(): String? = account.value?.id
     private val client: AbsClient? get() = account.value?.let(accounts::client)
 
     private val progressMap: Flow<Map<String, ProgressEntity>> = account.flatMapLatest { a ->
@@ -164,6 +169,12 @@ class LibraryViewModel @Inject constructor(
             .onEach { id -> _state.update { it.copy(defaultLibraryId = id) } }
             .launchIn(viewModelScope)
         queryFlow.drop(1).debounce(350).distinctUntilChanged().onEach { reload() }.launchIn(viewModelScope)
+        // Load again once the account has signed back in.
+        var wasExpired = false
+        signInExpired.onEach { expired ->
+            if (wasExpired && !expired) refresh()
+            wasExpired = expired
+        }.launchIn(viewModelScope)
     }
 
     /** Reloads libraries, the current page and progress from the server. */
