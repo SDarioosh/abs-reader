@@ -24,6 +24,20 @@ interface AccountDao {
     @Query("UPDATE accounts SET accessTokenEnc = :access, refreshTokenEnc = :refresh WHERE id = :id")
     suspend fun updateTokens(id: String, access: String, refresh: String?)
 
+    /** After signing in again: new tokens, everything else about the account kept. */
+    @Query(
+        "UPDATE accounts SET accessTokenEnc = :access, refreshTokenEnc = :refresh, username = :username, " +
+            "serverVersion = COALESCE(:serverVersion, serverVersion), trustedCertSha256 = :trustedCertSha256 WHERE id = :id",
+    )
+    suspend fun updateSignIn(
+        id: String,
+        access: String,
+        refresh: String?,
+        username: String,
+        serverVersion: String?,
+        trustedCertSha256: String?,
+    )
+
     @Query("DELETE FROM accounts WHERE id = :id")
     suspend fun delete(id: String)
 

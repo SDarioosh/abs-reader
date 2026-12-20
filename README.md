@@ -21,6 +21,9 @@ Rendering is done by the [Readium Kotlin Toolkit](https://github.com/readium/kot
 
 - Sign in to one or more Audiobookshelf servers (supports the ABS 2.26+ access/refresh tokens
   and older long-lived tokens). Tokens are encrypted with the Android Keystore.
+- If a sign-in expires, a "Sign in again" banner appears above the tabs (also in Settings and on the
+  library screen). It signs the same account back in on the same server, with its certificate and
+  custom headers, and keeps its downloads, progress, highlights and settings.
 - Self-signed servers: the app shows the certificate's fingerprint and, if you approve, trusts
   exactly that certificate for that server. Custom headers (for Cloudflare Access or other
   authenticating proxies) can be set at sign-in or later in Settings; they're stored encrypted.

@@ -21,8 +21,12 @@ import io.ktor.client.HttpClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -60,6 +64,18 @@ class AccountRepository @Inject constructor(
         .flatMapLatest { id -> if (id == null) flowOf(null) else accountDao.observe(id) }
         .stateIn(scope, SharingStarted.Eagerly, null)
 
+    private val _expired = MutableStateFlow<Set<String>>(emptySet())
+
+    /**
+     * Accounts whose sign-in the server no longer accepts (the access token and the refresh were
+     * both rejected). Cleared by signing in again, or by any request that goes through.
+     */
+    val expiredAccountIds: StateFlow<Set<String>> = _expired.asStateFlow()
+
+    /** Whether the active account has to sign in again. */
+    val activeSignInExpired: StateFlow<Boolean> = combine(activeAccount, _expired) { a, expired -> a != null && a.id in expired }
+        .stateIn(scope, SharingStarted.Eagerly, false)
+
     @Volatile
     var currentAuth: ServerAuth? = null
         private set
@@ -89,21 +105,13 @@ class AccountRepository @Inject constructor(
         headers: Map<String, String> = emptyMap(),
     ): AccountEntity {
         val baseUrl = AbsClient.normalizeServerUrl(serverInput)
-        val connection = ServerConnection(baseUrl, trustedCertSha256, headers)
-        val http = AppModule.buildHttpClient(baseOkHttp.forServer(connection), json)
-        val status = try {
-            AbsClient.status(http, baseUrl)
-        } catch (e: AbsException.Network) {
-            if (!e.isTlsFailure()) throw e
-            val info = probe.fetch(baseUrl) ?: throw e
-            throw AbsException.UntrustedCertificate(info, changed = trustedCertSha256 != null && trustedCertSha256 != info.sha256)
-        }
-        val response: AbsLoginResponse = AbsClient.login(http, baseUrl, username.trim(), password)
+        val (status, response) = signIn(ServerConnection(baseUrl, trustedCertSha256, headers), username, password)
         val user = response.user
         val access = user.accessToken ?: user.token
             ?: error("The server didn't return a token.")
+        val id = "$baseUrl|${user.id}"
         val account = AccountEntity(
-            id = "$baseUrl|${user.id}",
+            id = id,
             serverUrl = baseUrl,
             userId = user.id,
             username = user.username,
@@ -111,14 +119,74 @@ class AccountRepository @Inject constructor(
             refreshTokenEnc = user.refreshToken?.let(cipher::encrypt),
             defaultLibraryId = response.userDefaultLibraryId,
             serverVersion = response.serverSettings?.version ?: status.serverVersion,
-            createdAt = System.currentTimeMillis(),
+            // Signing in to an account that's already here keeps its place in the list.
+            createdAt = accountDao.get(id)?.createdAt ?: System.currentTimeMillis(),
             trustedCertSha256 = trustedCertSha256,
             headersEnc = headers.takeIf { it.isNotEmpty() }?.let { cipher.encrypt(json.encodeToString(it)) },
         )
         accountDao.upsert(account)
         invalidate(account.id)
+        _expired.update { it - account.id }
         settings.setActiveAccount(account.id)
         return account
+    }
+
+    suspend fun account(accountId: String): AccountEntity? = accountDao.get(accountId)
+
+    /**
+     * Signs an existing account in again after its sign-in expired. Uses the account's server,
+     * certificate and custom headers, and replaces only its tokens, so downloads, progress,
+     * highlights and settings stay as they are. Throws [AbsException.UntrustedCertificate] like
+     * [login]; call again with the approved fingerprint as [trustedCertSha256].
+     */
+    suspend fun reauthenticate(
+        accountId: String,
+        username: String,
+        password: String,
+        trustedCertSha256: String? = null,
+    ): AccountEntity {
+        val account = accountDao.get(accountId) ?: throw AbsException.InvalidServer("This account is no longer on this device.")
+        val pin = trustedCertSha256 ?: account.trustedCertSha256
+        val (status, response) = signIn(connection(account).copy(trustedCertSha256 = pin), username, password)
+        val user = response.user
+        if (user.id != account.userId) {
+            throw AbsException.InvalidServer(
+                "That's a different user on this server. Sign in as ${account.username}, or use Add account for another user.",
+            )
+        }
+        val access = user.accessToken ?: user.token
+            ?: error("The server didn't return a token.")
+        accountDao.updateSignIn(
+            id = account.id,
+            access = cipher.encrypt(access),
+            refresh = user.refreshToken?.let(cipher::encrypt),
+            username = user.username,
+            serverVersion = response.serverSettings?.version ?: status.serverVersion,
+            trustedCertSha256 = pin,
+        )
+        invalidate(account.id)
+        _expired.update { it - account.id }
+        settings.setActiveAccount(account.id)
+        return accountDao.get(account.id) ?: account
+    }
+
+    /** Checks the server (asking about an untrusted certificate) and signs in. */
+    private suspend fun signIn(
+        connection: ServerConnection,
+        username: String,
+        password: String,
+    ): Pair<com.absreader.sync.abs.AbsStatus, AbsLoginResponse> {
+        val baseUrl = connection.baseUrl
+        val http = AppModule.buildHttpClient(baseOkHttp.forServer(connection), json)
+        val pin = connection.trustedCertSha256
+        val status = try {
+            AbsClient.status(http, baseUrl)
+        } catch (e: AbsException.Network) {
+            if (!e.isTlsFailure()) throw e
+            val info = probe.fetch(baseUrl) ?: throw e
+            throw AbsException.UntrustedCertificate(info, changed = pin != null && pin != info.sha256)
+        }
+        return status to AbsClient.login(http, baseUrl, username.trim(), password)
     }
 
     suspend fun switchTo(accountId: String) = settings.setActiveAccount(accountId)
@@ -128,6 +196,7 @@ class AccountRepository @Inject constructor(
         bookDao.downloadedPaths(account.id).forEach { File(it).delete() }
         accountDao.deleteAccountAndData(account.id)
         invalidate(account.id)
+        _expired.update { it - account.id }
         val next = accountDao.observeAll().first().firstOrNull()
         settings.setActiveAccount(next?.id)
     }
@@ -148,9 +217,13 @@ class AccountRepository @Inject constructor(
     fun client(account: AccountEntity): AbsClient = clients.getOrPut(account.id) {
         val okHttp = okHttp(account)
         val accountHttp = if (okHttp === baseOkHttp) http else AppModule.buildHttpClient(okHttp, json)
-        AbsClient(account.serverUrl, accountHttp, DbTokenStore(account.id)) { date, localMs ->
-            serverClock.recordDateHeader(account.serverUrl, date, localMs)
-        }
+        AbsClient(
+            account.serverUrl,
+            accountHttp,
+            DbTokenStore(account.id),
+            onServerDate = { date, localMs -> serverClock.recordDateHeader(account.serverUrl, date, localMs) },
+            onSessionState = { valid -> _expired.update { if (valid) it - account.id else it + account.id } },
+        )
     }
 
     suspend fun updateHeaders(account: AccountEntity, headers: Map<String, String>) {

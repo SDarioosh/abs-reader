@@ -64,6 +64,11 @@ class AbsClient(
     val baseUrl: String,
     private val http: HttpClient,
     private val tokens: AbsTokenStore,
+    /**
+     * Told whether the session still works: false when the server rejected both the access token
+     * and the refresh (the user has to sign in again), true after any request that went through.
+     */
+    private val onSessionState: ((valid: Boolean) -> Unit)? = null,
     /** Gets each response's `Date` header and the device time it arrived, to estimate clock skew. */
     private val onServerDate: ((dateHeader: String?, localMs: Long) -> Unit)? = null,
 ) {
@@ -216,10 +221,14 @@ class AbsClient(
      * Throws [AbsException] for non-2xx responses.
      */
     private suspend fun withAuthRetry(call: suspend (token: String) -> HttpResponse): HttpResponse {
-        val token = tokens.accessToken() ?: throw AbsException.Unauthorized()
+        val token = tokens.accessToken() ?: sessionExpired()
         var response = network { call(token) }
         if (response.status == HttpStatusCode.Unauthorized && refresh(token)) {
-            response = network { call(tokens.accessToken() ?: throw AbsException.Unauthorized()) }
+            response = network { call(tokens.accessToken() ?: sessionExpired()) }
+        }
+        when {
+            response.status == HttpStatusCode.Unauthorized -> onSessionState?.invoke(false)
+            response.status.isSuccess() -> onSessionState?.invoke(true)
         }
         onServerDate?.let { callback ->
             val sent = response.requestTime.timestamp
@@ -236,7 +245,13 @@ class AbsClient(
      * Forces a token refresh (e.g. the socket rejected the token). Returns true on success, false
      * if the session is no longer valid; throws [AbsException] if the server couldn't be asked.
      */
-    suspend fun refreshAccessToken(): Boolean = tokens.accessToken()?.let { refresh(it) } ?: false
+    suspend fun refreshAccessToken(): Boolean =
+        (tokens.accessToken()?.let { refresh(it) } ?: false).also { ok -> if (!ok) onSessionState?.invoke(false) }
+
+    private fun sessionExpired(): Nothing {
+        onSessionState?.invoke(false)
+        throw AbsException.Unauthorized()
+    }
 
     /**
      * Returns true if a new access token is available, false if the server rejected the refresh

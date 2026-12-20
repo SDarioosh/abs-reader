@@ -104,6 +104,38 @@ class AbsClientTest {
         AbsClient("https://abs.test", client(engine), MemoryTokens("old", "refresh-1")).libraries()
     }
 
+    @Test fun `rejected refresh reports the session expired`() = runTest {
+        val engine = refreshEngine { "{}" to HttpStatusCode.Unauthorized }
+        val states = mutableListOf<Boolean>()
+        val error = runCatching {
+            AbsClient("https://abs.test", client(engine), MemoryTokens("old", "refresh-1"), onSessionState = { states += it }).libraries()
+        }.exceptionOrNull()
+        assertTrue("expected Unauthorized, got $error", error is AbsException.Unauthorized)
+        assertEquals(listOf(false), states)
+    }
+
+    @Test fun `successful refresh reports the session valid`() = runTest {
+        val engine = refreshEngine { """{"user":{"id":"u","username":"s","accessToken":"new","refreshToken":"refresh-2"}}""" to HttpStatusCode.OK }
+        val states = mutableListOf<Boolean>()
+        AbsClient("https://abs.test", client(engine), MemoryTokens("old", "refresh-1"), onSessionState = { states += it }).libraries()
+        assertEquals(listOf(true), states)
+    }
+
+    @Test fun `missing token and legacy token report the session expired`() = runTest {
+        val states = mutableListOf<Boolean>()
+        val engine = MockEngine { respond("no", HttpStatusCode.Unauthorized) }
+        runCatching { AbsClient("https://abs.test", client(engine), MemoryTokens(null, null), onSessionState = { states += it }).libraries() }
+        runCatching { AbsClient("https://abs.test", client(engine), MemoryTokens("legacy", null), onSessionState = { states += it }).libraries() }
+        assertEquals(listOf(false, false), states)
+    }
+
+    @Test fun `server error while refreshing leaves the session state alone`() = runTest {
+        val engine = refreshEngine { "Bad Gateway" to HttpStatusCode.BadGateway }
+        val states = mutableListOf<Boolean>()
+        runCatching { AbsClient("https://abs.test", client(engine), MemoryTokens("old", "refresh-1"), onSessionState = { states += it }).libraries() }
+        assertEquals(emptyList<Boolean>(), states)
+    }
+
     @Test fun `server error while refreshing is not reported as an expired session`() = runTest {
         val engine = refreshEngine { "Bad Gateway" to HttpStatusCode.BadGateway }
         val tokens = MemoryTokens("old", "refresh-1")
