@@ -143,10 +143,42 @@ class AudioPlayerController @Inject constructor(
     private val _state = MutableStateFlow(AudioState(speed = prefs.getFloat(KEY_SPEED, 1f)))
     val state: StateFlow<AudioState> = _state.asStateFlow()
 
-    private val _session = MutableStateFlow<MediaSession?>(null)
-    /** The current media session, for [AudioPlaybackService]. */
-    val sessionFlow: StateFlow<MediaSession?> = _session.asStateFlow()
-    val session: MediaSession? get() = _session.value
+    /**
+     * The media session of [AudioPlaybackService], which lives as long as the service: car screens
+     * stay connected to it from one book to the next. It holds the loaded book's player, or
+     * [idle] while there is none.
+     */
+    private var host: MediaSession? = null
+    private var bookPlayer: Player? = null
+    private val idle by lazy { IdlePlayer() }
+
+    /** The player the media session should hold now. Main thread. */
+    fun sessionPlayer(): Player = bookPlayer ?: idle
+
+    /** Called by the service once its session exists; the session follows the loaded book from then on. */
+    fun attachSession(session: MediaSession) {
+        host = session
+        showOnSession(bookPlayer)
+    }
+
+    fun detachSession(session: MediaSession) {
+        if (host === session) host = null
+    }
+
+    /** True while a book is being opened (before its player exists). */
+    val opening: Boolean get() = openJob?.isActive == true
+
+    /** A line for car screens while no book is loaded, e.g. a voice search that found nothing. */
+    fun showIdleMessage(message: String) {
+        if (loaded == null && !opening) idle.showError(message)
+    }
+
+    private fun showOnSession(player: Player?) {
+        bookPlayer = player
+        val session = host ?: return
+        val next = sessionPlayer()
+        if (session.player !== next) session.player = next
+    }
 
     /**
      * What is loaded: the account, the server session (null when playing a download offline) and
@@ -219,6 +251,7 @@ class AudioPlayerController @Inject constructor(
         // One thing speaks at a time: read-aloud stops when an audiobook starts.
         if (tts.state.value.active) tts.stop()
         release(closeOnServer = true)
+        idle.showError(null)
         _state.value = AudioState(active = true, loading = true, itemId = itemId, speed = _state.value.speed, sleepTimer = carriedSleepTimer())
         val (account, client) = accounts.activeClient() ?: return fail(itemId, "Sign in to listen.")
         val okHttp = accounts.okHttp(account).newBuilder().addInterceptor(AbsBearerInterceptor(client)).build()
@@ -309,10 +342,7 @@ class AudioPlayerController @Inject constructor(
         loaded = current
         current.lastLocalChangeAt = SystemClock.elapsedRealtime()
         player.addListener(listenerFor(current))
-        _session.value = MediaSession.Builder(app, SkipPlayer(player, this))
-            .setId("audio-$itemId-${System.nanoTime()}")
-            .setSessionActivity(sessionActivity())
-            .build()
+        showOnSession(SkipPlayer(player, this))
         _state.update {
             it.copy(
                 loading = false,
@@ -351,6 +381,8 @@ class AudioPlayerController @Inject constructor(
     }
 
     private fun fail(itemId: String, message: String) {
+        // Car screens show it on the now-playing page.
+        idle.showError(message)
         _state.update { AudioState(active = true, itemId = itemId, error = message, speed = it.speed, sleepTimer = carriedSleepTimer()) }
     }
 
@@ -531,6 +563,7 @@ class AudioPlayerController @Inject constructor(
         main.launch {
             openJob?.cancel()
             release(closeOnServer = true)
+            idle.showError(null)
             _state.value = AudioState(speed = _state.value.speed)
             app.stopService(Intent(app, AudioPlaybackService::class.java))
         }
@@ -687,9 +720,8 @@ class AudioPlayerController @Inject constructor(
         val finished = current.player.playbackState == Player.STATE_ENDED
         val now = SystemClock.elapsedRealtime()
         val listenedMs = current.unsyncedListenedMs + (current.playingSince?.let { now - it } ?: 0L)
-        val old = _session.value
-        _session.value = null
-        old?.release()
+        // The session lets go of the player before it's released.
+        showOnSession(null)
         current.player.release()
         // Finish on the application scope: closing the player screen mustn't lose the last position.
         background.launch {
@@ -739,7 +771,8 @@ class AudioPlayerController @Inject constructor(
         prefs.edit().putString(KEY_DEVICE_ID, it).apply()
     }
 
-    private fun sessionActivity(): PendingIntent = PendingIntent.getActivity(
+    /** Opens the app from the notification, the lock screen and car screens. */
+    fun sessionActivity(): PendingIntent = PendingIntent.getActivity(
         app, 0,
         Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,

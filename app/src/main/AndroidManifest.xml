@@ -31,6 +31,12 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.AbsReader">
 
+        <!-- Lists the app as a media app in Android Auto. Only a manifest entry: no Google Play
+             services library is involved, so F-Droid builds work in the car too. -->
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -97,14 +103,26 @@
             </intent-filter>
         </service>
 
+        <!-- Audiobook playback, and the library for Android Auto and Android Automotive. Exported
+             so car hosts can connect; what each controller may do is decided in the service. -->
         <service
             android:name=".audio.AudioPlaybackService"
             android:exported="true"
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>
+                <action android:name="androidx.media3.session.MediaLibraryService" />
                 <action android:name="androidx.media3.session.MediaSessionService" />
+                <action android:name="android.media.browse.MediaBrowserService" />
             </intent-filter>
         </service>
+
+        <!-- Book covers for car screens. Not exported: a car host reads a cover through the
+             permission granted with each browse entry. -->
+        <provider
+            android:name=".audio.car.CoverProvider"
+            android:authorities="${applicationId}.covers"
+            android:exported="false"
+            android:grantUriPermissions="true" />
 
         <!-- WorkManager's foreground service, used by audiobook downloads (Android 14 needs the type). -->
         <service
