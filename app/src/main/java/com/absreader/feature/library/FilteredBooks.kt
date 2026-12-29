@@ -62,7 +62,8 @@ class FilteredBooksViewModel @Inject constructor(
             state,
             progress.observeAll(a.id).map { l -> l.associateBy { it.itemId } },
             books.observeDownloaded(a.id).map { l -> l.map { it.itemId }.toSet() },
-        ) { s, p, d -> s to s.items.map { it.toUiBook(client, p, d) } }
+            settings.squareLibraries(a.id),
+        ) { s, p, d, square -> s to s.items.map { it.toUiBook(client, p, d, square) } }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), FilteredState() to emptyList())
 
     /** [libraryId] is the library the series or author was picked from; it may not be the saved one. */

@@ -35,12 +35,12 @@ import com.absreader.data.prefs.ListeningSettings
 import com.absreader.data.prefs.SettingsRepository
 import com.absreader.di.ApplicationScope
 import com.absreader.download.AudioDownloads
+import com.absreader.net.withOwnConnections
 import com.absreader.sync.abs.AbsClient
 import com.absreader.sync.abs.AbsDeviceInfo
 import com.absreader.sync.abs.AbsException
 import com.absreader.sync.abs.AbsPlayRequest
 import com.absreader.sync.abs.AbsPlaybackSession
-import com.absreader.sync.abs.AbsSessionSync
 import com.absreader.trackers.TrackerRepository
 import com.absreader.tts.TtsController
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -235,6 +235,7 @@ class AudioPlayerController @Inject constructor(
         var unsyncedListenedMs = 0L
         var playingSince: Long? = null
         var lastSyncAt = 0L
+        val reporter = serverSession?.let { SessionReporter(client, it.id) }
         /** False once the server has dropped the session (e.g. it restarted): positions go by progress instead. */
         var sessionOpen = serverSession != null
         /** When the listener paused (elapsed realtime), for the rewind on resume; null while playing. */
@@ -293,10 +294,13 @@ class AudioPlayerController @Inject constructor(
 
     private fun AudioState.percent(): Int = if (duration > 0) (position / duration * 100).toInt() else 0
 
+    /** The loaded book was stopped to save mobile data: it's still there to look at, and to play on once that's allowed. */
+    private val stoppedForMobileData: Boolean get() = loaded != null && _state.value.error == MOBILE_DATA_OFF
+
     /** Plays [itemId], opening it first unless it's what is already loaded. */
     fun play(itemId: String) {
         val current = loaded
-        if (current != null && current.itemId == itemId && _state.value.error == null) {
+        if (current != null && current.itemId == itemId && (_state.value.error == null || stoppedForMobileData)) {
             if (_state.value.finished) seekTo(0.0)
             resume(current)
             return
@@ -306,7 +310,7 @@ class AudioPlayerController @Inject constructor(
 
     /** Loads [itemId] for the player screen. Starts playing only when [playWhenReady]. */
     fun open(itemId: String, playWhenReady: Boolean) {
-        if (loaded?.itemId == itemId && _state.value.error == null) return
+        if (loaded?.itemId == itemId && (_state.value.error == null || stoppedForMobileData && !playWhenReady)) return
         if (openJob?.isActive == true && _state.value.itemId == itemId) return
         openJob?.cancel()
         openJob = main.launch { load(itemId, playWhenReady) }
@@ -425,7 +429,7 @@ class AudioPlayerController @Inject constructor(
         }
         val artwork = cover.await()
 
-        val player = buildPlayer(okHttp, local = download != null)
+        val player = buildPlayer(okHttp.withOwnConnections(), local = download != null)
         val metadata = MediaMetadata.Builder()
             .setTitle(title)
             .setArtist(author)
@@ -507,10 +511,18 @@ class AudioPlayerController @Inject constructor(
         false
     }
 
-    private fun fail(itemId: String, message: String) {
+    private suspend fun fail(itemId: String, message: String) {
         // Car screens show it on the now-playing page.
         idle.showError(message)
-        _state.update { AudioState(active = true, itemId = itemId, error = message, speed = it.speed, sleepTimer = carriedSleepTimer()) }
+        // Still say which book it is, when it's known here.
+        val active = accounts.activeClient()
+        val book = active?.let { (account, _) -> books.get(account.id, itemId) }
+        _state.update {
+            AudioState(
+                active = true, itemId = itemId, error = message, speed = it.speed, sleepTimer = carriedSleepTimer(),
+                title = book?.title, author = book?.author, coverUrl = active?.second?.coverUrl(itemId),
+            )
+        }
     }
 
     fun togglePlay() {
@@ -957,10 +969,10 @@ class AudioPlayerController @Inject constructor(
         current.playingSince?.let { current.playingSince = now }
         current.unsyncedListenedMs = listenedMs
         var onServer = false
-        val session = current.serverSession
-        if (session != null && current.sessionOpen && !finished) {
+        val reporter = current.reporter
+        if (reporter != null && current.sessionOpen && !finished) {
             try {
-                current.client.syncSession(session.id, AbsSessionSync(pos, listenedMs / 1000.0, duration))
+                reporter.sync(pos, listenedMs, duration)
                 // Time listened while the request was out is kept for the next sync.
                 current.unsyncedListenedMs = (current.unsyncedListenedMs - listenedMs).coerceAtLeast(0)
                 onServer = true
@@ -1021,10 +1033,10 @@ class AudioPlayerController @Inject constructor(
             if (nothingToSend) return closeKeepingRemote(current, closeOnServer)
         }
         var onServer = false
-        val session = current.serverSession
-        if (closeOnServer && session != null && current.sessionOpen) {
+        val reporter = current.reporter
+        if (closeOnServer && reporter != null && current.sessionOpen) {
             onServer = runCatching {
-                current.client.closeSession(session.id, AbsSessionSync(pos, listenedMs / 1000.0, current.timeline.duration))
+                reporter.close(pos, listenedMs, current.timeline.duration)
             }.isSuccess && !finished
         }
         listening.save(current.account.id, current.itemId, end, current.timeline.duration, finished, onServer)

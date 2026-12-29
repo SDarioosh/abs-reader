@@ -19,6 +19,7 @@ import com.absreader.data.db.AccountDao
 import com.absreader.data.db.AudioDownloadDao
 import com.absreader.data.db.AudioDownloadEntity
 import com.absreader.data.db.AudioFileEntity
+import com.absreader.net.withOwnConnections
 import com.absreader.sync.abs.AbsClient
 import com.absreader.sync.abs.AbsException
 import dagger.assisted.Assisted
@@ -75,7 +76,7 @@ class AudioDownloadWorker @AssistedInject constructor(
         return try {
             val (download, files) = plan(accountId, itemId, client)
             notifyProgress(download.title, -1)
-            val okHttp = accounts.okHttp(account).newBuilder().addInterceptor(AbsBearerInterceptor(client)).build()
+            val okHttp = accounts.okHttp(account).newBuilder().addInterceptor(AbsBearerInterceptor(client)).build().withOwnConnections()
             val dir = File(download.directory)
             withContext(Dispatchers.IO) {
                 if (!dir.isDirectory && !dir.mkdirs()) throw AbsException.Storage(IOException("Couldn't create the download folder."))

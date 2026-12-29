@@ -177,6 +177,10 @@ class AbsClient(
         }
     }
 
+    /** This user's session while it's open. Throws [AbsException.NotFound] once it's closed. */
+    suspend fun openSession(sessionId: String): AbsPlaybackSession =
+        authed { method = HttpMethod.Get; path("/api/session/$sessionId") }
+
     suspend fun closeSession(sessionId: String, sync: AbsSessionSync?) {
         authed<Unit> {
             method = HttpMethod.Post

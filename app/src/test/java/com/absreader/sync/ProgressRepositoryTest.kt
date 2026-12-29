@@ -277,6 +277,29 @@ class ProgressRepositoryTest {
         assertFalse(db.listeningDao().get(a, "both")!!.isFinished)
     }
 
+    @Test fun `marking a book as not finished returns it to where it was read to`() = runTest {
+        val a = account("one.test")
+        repo.saveLocal(a, "ebook", """{"href":"c1","locations":{"totalProgression":0.03}}""", 0.03, "epubcfi(/6/4)", now = 1_000)
+        repo.setFinished(a, "ebook", true)
+        assertEquals(1.0, db.progressDao().get(a, "ebook")!!.progress, 0.0)
+        repo.setFinished(a, "ebook", false)
+        assertEquals(0.03, db.progressDao().get(a, "ebook")!!.progress, 0.0)
+        // Said again, nothing moves.
+        repo.setFinished(a, "ebook", false)
+        assertEquals(0.03, db.progressDao().get(a, "ebook")!!.progress, 0.0)
+        repo.pushDirty()
+        val body = json.parseToJsonElement(patchBodies.last()) as kotlinx.serialization.json.JsonObject
+        assertEquals("0.03", body["ebookProgress"].toString())
+    }
+
+    @Test fun `marking a book that was never read as not finished leaves it unread`() = runTest {
+        val a = account("one.test")
+        repo.setFinished(a, "audio", true)
+        repo.setFinished(a, "audio", false)
+        assertEquals(0.0, db.progressDao().get(a, "audio")!!.progress, 0.0)
+        assertFalse(db.progressDao().get(a, "audio")!!.isFinished)
+    }
+
     @Test fun `marking a book unread forgets its listening position too`() = runTest {
         val a = account("one.test")
         db.listeningDao().upsert(com.absreader.data.db.ListeningEntity(a, "both", 60.0, 36_000.0, false, 1_000, 1_000, true))

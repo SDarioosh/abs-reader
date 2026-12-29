@@ -86,6 +86,7 @@ internal fun AbsLibraryItem.toUiBook(
     client: AbsClient?,
     progress: Map<String, ProgressEntity>,
     downloaded: Set<String>,
+    squareLibraries: Set<String>,
 ): UiBook {
     val format = media.resolvedEbookFormat
     val p = progress[id]
@@ -100,6 +101,7 @@ internal fun AbsLibraryItem.toUiBook(
         progress = p?.progress,
         finished = p?.isFinished == true,
         downloaded = id in downloaded,
+        squareCover = libraryId in squareLibraries,
     )
 }
 
@@ -142,8 +144,12 @@ class LibraryViewModel @Inject constructor(
         if (a == null) flowOf(emptySet()) else bookRepo.observeDownloaded(a.id).map { list -> list.map { it.itemId }.toSet() }
     }
 
-    val books: StateFlow<List<UiBook>> = combine(_state, progressMap, downloadedIds) { s, p, d ->
-        s.items.map { it.toUiBook(client, p, d) }
+    private val squareLibraries: Flow<Set<String>> = account.flatMapLatest { a ->
+        if (a == null) flowOf(emptySet()) else settings.squareLibraries(a.id)
+    }
+
+    val books: StateFlow<List<UiBook>> = combine(_state, progressMap, downloadedIds, squareLibraries) { s, p, d, square ->
+        s.items.map { it.toUiBook(client, p, d, square) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val continueReading: StateFlow<List<UiBook>> = account.flatMapLatest { a ->
@@ -166,6 +172,7 @@ class LibraryViewModel @Inject constructor(
                     supported = BookFormat.from(row.ebookFormat) != null,
                     audio = true,
                     progress = row.progress,
+                    squareCover = true,
                 )
             }
         }
@@ -175,6 +182,8 @@ class LibraryViewModel @Inject constructor(
     private var loadJob: Job? = null
     private var moreJob: Job? = null
     private var refreshJob: Job? = null
+    /** Whether the server has answered with its libraries, so having none selected means it has none. */
+    private var librariesLoaded = false
 
     init {
         viewModelScope.launch {
@@ -204,6 +213,7 @@ class LibraryViewModel @Inject constructor(
         refreshJob = viewModelScope.launch {
             val a = accounts.awaitActiveAccount() ?: return@launch
             val c = accounts.client(a)
+            librariesLoaded = false
             _state.update { it.copy(loading = true, error = null) }
             try {
                 val libraries = c.libraries().filter { it.mediaType == "book" }
@@ -215,6 +225,8 @@ class LibraryViewModel @Inject constructor(
                     lastUsed = settings.libraryId(a.id).first(),
                     serverDefault = a.defaultLibraryId,
                 )
+                librariesLoaded = true
+                settings.setSquareLibraries(a.id, libraries.filter { it.squareCovers }.map { it.id }.toSet())
                 _state.update { it.copy(libraries = libraries, libraryId = libraryId, defaultLibraryId = pinned) }
                 reload()
                 syncProgress(a, c)
@@ -283,6 +295,11 @@ class LibraryViewModel @Inject constructor(
             val c = client ?: return@launch
             val s = _state.value
             val libraryId = s.libraryId ?: run {
+                // The libraries couldn't be loaded before (e.g. the server didn't answer): ask again.
+                if (!librariesLoaded) {
+                    refresh()
+                    return@launch
+                }
                 _state.update { it.copy(loading = false, error = "This server has no book libraries.") }
                 return@launch
             }
