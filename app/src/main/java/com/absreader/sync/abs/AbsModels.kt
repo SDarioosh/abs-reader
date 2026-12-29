@@ -63,7 +63,8 @@ data class AbsMediaProgress(
 data class AbsProgressUpdate(
     val ebookLocation: String?,
     val ebookProgress: Double,
-    val isFinished: Boolean,
+    /** Null leaves the server's finished flag as it is. */
+    val isFinished: Boolean?,
     /** The server applies this field as sent, so it both hides and unhides. */
     val hideFromContinueListening: Boolean = false,
 )

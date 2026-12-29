@@ -92,4 +92,30 @@ class AudioTimelineTest {
         // An ebook-only record carries no listening position.
         assertFalse(ListeningMerge.takeRemote(null, AbsMediaProgress(libraryItemId = "i", ebookProgress = 0.5, lastUpdate = 9_000)))
     }
+
+    @Test fun `a finish the ebook set doesn't restart the audiobook`() {
+        val atHalf = ListeningEntity("a", "i", 500.0, 1_000.0, false, 1_000, 1_000, dirty = false)
+        // The ebook was finished: the server starts the session at 0, its record still holds 400 s.
+        val ebookFinished = AbsMediaProgress(libraryItemId = "i", isFinished = true, ebookProgress = 1.0, currentTime = 400.0, duration = 1_000.0)
+        assertTrue(ListeningMerge.mayHaveRestarted(0.0, atHalf))
+        assertEquals(400.0, ListeningMerge.resumeAt(0.0, ebookFinished, atHalf), 0.0)
+        // The audiobook itself was finished: start over, as the server says.
+        val listenedToEnd = ebookFinished.copy(currentTime = 990.0)
+        assertEquals(0.0, ListeningMerge.resumeAt(0.0, listenedToEnd, atHalf), 0.0)
+        // Nothing finished, or the record couldn't be read: the session's start stands.
+        assertEquals(0.0, ListeningMerge.resumeAt(0.0, ebookFinished.copy(isFinished = false, currentTime = 0.0), null), 0.0)
+        assertEquals(0.0, ListeningMerge.resumeAt(0.0, null, atHalf), 0.0)
+        assertFalse(ListeningMerge.mayHaveRestarted(120.0, atHalf))
+        assertEquals(120.0, ListeningMerge.resumeAt(120.0, ebookFinished, atHalf), 0.0)
+        // Listened here offline: ours is newer than anything the server has.
+        val offline = atHalf.copy(currentTime = 700.0, dirty = true)
+        assertFalse(ListeningMerge.mayHaveRestarted(0.0, offline))
+        assertEquals(700.0, ListeningMerge.resumeAt(120.0, null, offline), 0.0)
+    }
+
+    @Test fun `only a listening position at the end counts as listened to the end`() {
+        assertTrue(ListeningMerge.listenedToEnd(AbsMediaProgress(libraryItemId = "i", currentTime = 960.0, duration = 1_000.0)))
+        assertFalse(ListeningMerge.listenedToEnd(AbsMediaProgress(libraryItemId = "i", currentTime = 500.0, duration = 1_000.0)))
+        assertFalse(ListeningMerge.listenedToEnd(AbsMediaProgress(libraryItemId = "i", isFinished = true, ebookProgress = 1.0)))
+    }
 }
