@@ -20,8 +20,20 @@ jobs:
         with:
           packages: "platforms;android-37.2 build-tools;36.0.0"
       - uses: gradle/actions/setup-gradle@v4
+      # Two flavors: foss (no Google libraries; the main release APK and F-Droid) and play (adds Google Cast).
       - name: Unit tests
-        run: ./gradlew :app:testDebugUnitTest
+        run: ./gradlew :app:testFossDebugUnitTest
+      # The foss build must not pull in Google Play Services or Firebase through any dependency.
+      - name: No Google libraries in the foss build
+        run: |
+          ./gradlew -q :app:dependencies --configuration fossReleaseRuntimeClasspath > foss-deps.txt
+          if grep -E 'com\.google\.android\.gms|com\.google\.firebase' foss-deps.txt; then
+            echo "::error::The foss flavor depends on Google Play Services or Firebase (see above)."
+            exit 1
+          fi
+      # Release builds shrink with R8, which the debug builds skip; built unsigned, before the key is restored.
+      - name: Release builds (unsigned)
+        run: ./gradlew :app:assembleFossRelease :app:assemblePlayRelease
       # Room writes each new database version's schema here; keep it to commit alongside the change.
       - uses: actions/upload-artifact@v4
         if: always()
@@ -44,14 +56,18 @@ jobs:
           fi
           echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
           echo "ABS_READER_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
-      - name: Build debug APK
+      - name: Build debug APKs
         env:
           ABS_READER_KEYSTORE_PASSWORD: ${{ secrets.ABS_READER_KEYSTORE_PASSWORD }}
           ABS_READER_KEY_ALIAS: ${{ secrets.ABS_READER_KEY_ALIAS }}
           ABS_READER_KEY_PASSWORD: ${{ secrets.ABS_READER_KEY_PASSWORD }}
           HARDCOVER_CLIENT_ID: ${{ secrets.HARDCOVER_CLIENT_ID }}
-        run: ./gradlew :app:assembleDebug
+        run: ./gradlew :app:assembleFossDebug :app:assemblePlayDebug
       - uses: actions/upload-artifact@v4
         with:
           name: abs-reader-debug
-          path: app/build/outputs/apk/debug/*.apk
+          path: app/build/outputs/apk/foss/debug/*.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: abs-reader-with-cast-debug
+          path: app/build/outputs/apk/play/debug/*.apk

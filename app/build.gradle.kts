@@ -31,6 +31,21 @@ android {
         buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
     }
 
+    // Two builds of the same app, with the same applicationId and signing so either installs over the
+    // other: "foss" has no Google libraries (the GitHub release's main APK and the F-Droid build), "play"
+    // adds Google Cast, which needs Google Play Services on the phone. Cast code lives in src/play, a
+    // no-op stand-in in src/foss, and src/main imports neither.
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("foss") {
+            dimension = "distribution"
+            isDefault = true
+        }
+        create("play") {
+            dimension = "distribution"
+        }
+    }
+
     // Release signing comes from Gradle properties or environment variables, never the repo:
     //   absReaderKeystore / ABS_READER_KEYSTORE              path to the .jks file
     //   absReaderKeystorePassword / ABS_READER_KEYSTORE_PASSWORD
@@ -152,6 +167,10 @@ dependencies {
     implementation(libs.androidx.browser)
     implementation(libs.glance.appwidget)
     implementation(libs.glance.material3)
+
+    // Google Cast, in the play flavor only (it pulls in Google Play Services).
+    "playImplementation"(libs.media3.cast)
+    "playImplementation"(libs.play.services.cast.framework)
 
     coreLibraryDesugaring(libs.desugar.jdk.libs)
 

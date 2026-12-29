@@ -14,6 +14,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
@@ -23,6 +24,9 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import com.absreader.BuildConfig
 import com.absreader.MainActivity
+import com.absreader.cast.CastBridge
+import com.absreader.cast.CastHandover
+import com.absreader.cast.CastUrls
 import com.absreader.data.AccountRepository
 import com.absreader.data.BookRepository
 import com.absreader.data.db.AccountEntity
@@ -92,6 +96,8 @@ data class AudioState(
     val error: String? = null,
     /** Playing the downloaded files rather than streaming. */
     val local: Boolean = false,
+    /** The Cast device the book plays on, or null while it plays on the phone. */
+    val castDevice: String? = null,
 ) {
     val chapter: ChapterSpan? get() = chapters.getOrNull(chapterIndex)
 }
@@ -119,6 +125,7 @@ class AudioPlayerController @Inject constructor(
     private val downloads: AudioDownloads,
     private val settings: SettingsRepository,
     private val bookmarks: BookmarkRepository,
+    private val cast: CastBridge,
     @ApplicationScope private val background: CoroutineScope,
 ) {
     private val main = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -190,10 +197,33 @@ class AudioPlayerController @Inject constructor(
         val itemId: String,
         val serverSession: AbsPlaybackSession?,
         val timeline: AudioTimeline,
-        val player: ExoPlayer,
+        /** The phone's own player. */
+        val localPlayer: ExoPlayer,
         /** Playing downloaded files. */
         val local: Boolean,
+        val title: String?,
+        val author: String?,
     ) {
+        /** The player that plays the book now: [localPlayer], or the Cast receiver's while casting. */
+        var player: Player = localPlayer
+        /** How the receiver's files map onto the book while casting; null while on the phone. */
+        var castTimeline: AudioTimeline? = null
+        val casting: Boolean get() = castTimeline != null
+        /** How the playing player's files map onto the book. */
+        val tracks: AudioTimeline get() = castTimeline ?: timeline
+        /**
+         * While the receiver is still loading the book (it reports no position yet): where it
+         * starts, or where it was asked to seek to since.
+         */
+        var castPending: Double? = null
+        /** Where the receiver was asked to start (book seconds), to tell a later seek from the start. */
+        var castStart = 0.0
+        /** When the receiver was asked to load the book (elapsed realtime). */
+        var castLoadAt = 0L
+        /** The receiver's last known position, for when it no longer reports one (stopped or finished). */
+        var lastCastPosition = 0.0
+        /** Listens to the receiver's player while casting. */
+        var castListener: Player.Listener? = null
         /** Wall-clock time listened since the last sync that went through, in ms. */
         var unsyncedListenedMs = 0L
         var playingSince: Long? = null
@@ -222,6 +252,13 @@ class AudioPlayerController @Inject constructor(
         }
         // A sleep timer started before the setting was turned off stops listening for shakes.
         main.launch { listeningSettings.collect { updateShakeSensor() } }
+        // A Cast session takes the book to the receiver, and its end brings it back to the phone.
+        cast.setSessionListener(::onCastSessionChanged)
+        main.launch {
+            cast.device.collect { device ->
+                if (loaded?.casting == true && device != null) _state.update { it.copy(castDevice = device) }
+            }
+        }
     }
 
     private data class WidgetKey(val itemId: String?, val title: String?, val playing: Boolean, val loading: Boolean, val error: Boolean, val percent: Int)
@@ -232,6 +269,10 @@ class AudioPlayerController @Inject constructor(
     fun play(itemId: String) {
         val current = loaded
         if (current != null && current.itemId == itemId && _state.value.error == null) {
+            if (castIdle(current)) {
+                recast(current, if (_state.value.finished) 0.0 else position(), play = true)
+                return
+            }
             if (_state.value.finished) seekTo(0.0)
             current.player.play()
             return
@@ -335,14 +376,23 @@ class AudioPlayerController @Inject constructor(
         val (index, offsetMs) = timeline.locate(start)
         player.setMediaItems(items, index, offsetMs)
         player.setPlaybackSpeed(_state.value.speed)
-        player.prepare()
-        player.playWhenReady = playWhenReady
 
-        val current = Loaded(account, client, itemId, serverSession, timeline, player, local = download != null)
+        val current = Loaded(account, client, itemId, serverSession, timeline, player, local = download != null, title = title, author = author)
+        // With a Cast session up, the book starts on the receiver and the phone's player waits, unprepared.
+        val castError = if (cast.remotePlayer() != null) castBlocker(current) else null
+        val castToken = if (cast.remotePlayer() != null && castError == null) castToken(current) else null
+        // Looked up again: the session may have ended while the token was read.
+        val remote = cast.remotePlayer()
+        val toCast = remote != null && castError == null
+        if (!toCast) {
+            player.prepare()
+            // Connected to a Cast device that can't play this book: don't start on the phone's speaker instead.
+            player.playWhenReady = playWhenReady && castError == null
+        }
         loaded = current
         current.lastLocalChangeAt = SystemClock.elapsedRealtime()
-        player.addListener(listenerFor(current))
-        showOnSession(SkipPlayer(player, this))
+        player.addListener(listenerFor(current, player))
+        if (toCast) castTo(current, remote!!, start, playWhenReady, castToken) else showOnSession(SkipPlayer(player, this))
         _state.update {
             it.copy(
                 loading = false,
@@ -355,12 +405,14 @@ class AudioPlayerController @Inject constructor(
                 duration = timeline.duration,
                 chapters = timeline.chapters,
                 chapterIndex = timeline.chapterIndexAt(start),
+                castDevice = if (current.casting) cast.device.value else null,
+                error = castError,
             )
         }
         // Started from a widget with the app in the background, Android may refuse; the session
         // service then starts with the notification once playback starts.
         runCatching { app.startService(Intent(app, AudioPlaybackService::class.java)) }
-        if (playWhenReady) onPlaybackStarted(current)
+        if (playWhenReady && castError == null) onPlaybackStarted(current)
         lastTickAt = System.currentTimeMillis()
         ticker = main.launch {
             while (isActive) {
@@ -387,9 +439,13 @@ class AudioPlayerController @Inject constructor(
     }
 
     fun togglePlay() {
-        val player = loaded?.player ?: return
+        val current = loaded ?: return
+        val player = current.player
         if (player.isPlaying || player.playWhenReady && player.playbackState == Player.STATE_BUFFERING) {
             player.pause()
+        } else if (castIdle(current)) {
+            // The receiver stopped (or finished the book): load the book on it again.
+            recast(current, if (_state.value.finished) 0.0 else position(), play = true)
         } else {
             if (player.playbackState == Player.STATE_ENDED) seekTo(0.0)
             player.play()
@@ -402,9 +458,15 @@ class AudioPlayerController @Inject constructor(
     fun seekTo(seconds: Double) {
         val current = loaded ?: return
         current.lastLocalChangeAt = SystemClock.elapsedRealtime()
-        val (index, offsetMs) = current.timeline.locate(seconds)
-        current.player.seekTo(index, offsetMs)
-        val target = current.timeline.positionOf(index, offsetMs)
+        val (index, offsetMs) = current.tracks.locate(seconds)
+        val target = current.tracks.positionOf(index, offsetMs)
+        when {
+            // The receiver is still loading: it seeks there once it plays.
+            current.castPending != null -> current.castPending = target
+            castIdle(current) -> recast(current, target, play = false)
+            else -> current.player.seekTo(index, offsetMs)
+        }
+        if (current.casting) current.lastCastPosition = target
         _state.update { it.copy(position = target, chapterIndex = current.timeline.chapterIndexAt(target), finished = false) }
     }
 
@@ -429,7 +491,8 @@ class AudioPlayerController @Inject constructor(
     fun setSpeed(speed: Float) {
         val s = speed.coerceIn(0.5f, 3f)
         prefs.edit().putFloat(KEY_SPEED, s).apply()
-        loaded?.player?.setPlaybackSpeed(s)
+        // A receiver plays at most 2x (Media3 limits the Cast speed); the setting keeps what was chosen.
+        loaded?.let { it.player.setPlaybackSpeed(if (it.casting) CastHandover.speed(s) else s) }
         _state.update { it.copy(speed = s) }
     }
 
@@ -449,7 +512,7 @@ class AudioPlayerController @Inject constructor(
         if (timer == AudioSleepTimer.Off && old is AudioSleepTimer.At && old.auto) autoSleepDismissedAt = now
         endedTimer = AudioSleepTimer.Off
         fading = false
-        current?.player?.volume = 1f
+        current?.let(::fullVolume)
         _state.update { it.copy(sleepTimer = timer) }
         updateShakeSensor(now)
     }
@@ -491,7 +554,7 @@ class AudioPlayerController @Inject constructor(
         val resume = timer == AudioSleepTimer.Off
         endedTimer = AudioSleepTimer.Off
         fading = false
-        current.player.volume = 1f
+        fullVolume(current)
         _state.update { it.copy(sleepTimer = restarted) }
         shake.buzz()
         if (resume) current.player.play()
@@ -518,7 +581,7 @@ class AudioPlayerController @Inject constructor(
         current.pausedAt = null
         listening.setPlaying(current.account.id, current.itemId)
         // A fade cut short by a pause doesn't carry on into the next play.
-        if (!fading && current.player.volume != 1f) current.player.volume = 1f
+        if (!fading) fullVolume(current)
         val s = listeningSettings.value
         if (s.autoRewind && pausedAt != null && current.player.playbackState != Player.STATE_ENDED) {
             val back = AutoRewind.seconds(nowElapsed - pausedAt)
@@ -582,7 +645,23 @@ class AudioPlayerController @Inject constructor(
 
     private fun position(): Double {
         val current = loaded ?: return _state.value.position
-        return current.timeline.positionOf(current.player.currentMediaItemIndex, current.player.currentPosition)
+        return positionOf(current)
+    }
+
+    /** Where [current] is in the book, read from whichever player plays it. */
+    private fun positionOf(current: Loaded): Double {
+        current.castPending?.let { return it }
+        val player = current.player
+        // A receiver that stopped may forget its queue; it was last where it last reported.
+        if (current.casting && player.currentTimeline.isEmpty) return current.lastCastPosition
+        val pos = current.tracks.positionOf(player.currentMediaItemIndex, player.currentPosition)
+        if (current.casting) current.lastCastPosition = pos
+        return pos
+    }
+
+    /** Back to full volume after a fade. Only the phone fades: a receiver's volume is the TV's, not the book's. */
+    private fun fullVolume(current: Loaded) {
+        if (current.localPlayer.volume != 1f) current.localPlayer.volume = 1f
     }
 
     private fun tick(current: Loaded) {
@@ -607,16 +686,17 @@ class AudioPlayerController @Inject constructor(
             endedTimer = timer
             endedTimerAt = now
             _state.update { it.copy(sleepTimer = AudioSleepTimer.Off) }
-        } else if (current.player.isPlaying) {
+        } else if (current.player.isPlaying && !current.casting) {
             val remaining = timer.remainingSeconds(now, pos, current.player.playbackParameters.speed)
             val volume = if (remaining != null && listeningSettings.value.sleepFadeOut) SleepFade.volume(remaining) else 1f
             fading = volume < 1f || remaining != null && remaining < SleepFade.FADE_SECONDS + 1
-            if (current.player.volume != volume) current.player.volume = volume
-        } else if (fading || current.player.volume != 1f) {
-            // Paused by hand while fading: the next play starts at full volume.
+            if (current.localPlayer.volume != volume) current.localPlayer.volume = volume
+        } else if (fading || current.localPlayer.volume != 1f) {
+            // Paused by hand while fading (or casting now): the next play starts at full volume.
             fading = false
-            current.player.volume = 1f
+            fullVolume(current)
         }
+        checkCastLoad(current)
         updateShakeSensor(now)
         _state.update { it.copy(position = pos, chapterIndex = current.timeline.chapterIndexAt(pos)) }
         if (current.player.isPlaying) {
@@ -629,14 +709,17 @@ class AudioPlayerController @Inject constructor(
         }
     }
 
-    private fun listenerFor(current: Loaded) = object : Player.Listener {
+    /** Follows [source], one of [current]'s players, while it is the one playing the book. */
+    private fun listenerFor(current: Loaded, source: Player) = object : Player.Listener {
+        private fun active() = loaded === current && current.player === source
+
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-            if (loaded !== current) return
+            if (!active()) return
             if (playWhenReady) onPlaybackStarted(current) else onPlaybackPaused(current)
         }
 
         override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
-            if (loaded !== current) return
+            if (!active()) return
             // A call or another app took the sound for a while: rewind like after a pause when it gives it back.
             if (playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS) {
                 current.pausedAt = SystemClock.elapsedRealtime()
@@ -646,7 +729,7 @@ class AudioPlayerController @Inject constructor(
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            if (loaded !== current) return
+            if (!active()) return
             val now = SystemClock.elapsedRealtime()
             if (isPlaying) {
                 current.playingSince = now
@@ -655,25 +738,36 @@ class AudioPlayerController @Inject constructor(
                 current.playingSince?.let { current.unsyncedListenedMs += now - it }
                 current.playingSince = null
                 // Save the position as soon as playback stops, so another device picks up here.
-                if (current.player.playbackState != Player.STATE_ENDED) main.launch { sync(current, finished = false) }
+                if (current.player.playbackState != Player.STATE_ENDED && !_state.value.finished) main.launch { sync(current, finished = false) }
             }
             _state.update { it.copy(playing = isPlaying, position = position()) }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
-            if (loaded !== current) return
-            _state.update { it.copy(buffering = playbackState == Player.STATE_BUFFERING) }
-            if (playbackState == Player.STATE_ENDED) {
-                _state.update { it.copy(finished = true, playing = false, position = current.timeline.duration) }
-                main.launch { sync(current, finished = true) }
-            }
+            if (!active()) return
+            _state.update { it.copy(buffering = playbackState == Player.STATE_BUFFERING || current.castPending != null) }
+            if (current.casting) onCastPlaybackState(current, playbackState)
+            if (playbackState == Player.STATE_ENDED) onFinished(current)
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (active() && current.casting && playbackStateReady(source)) onCastPlaybackState(current, source.playbackState)
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            if (loaded !== current) return
+            if (!active()) return
             _state.update { it.copy(playing = false, error = playbackError(error)) }
             main.launch { sync(current, finished = false) }
         }
+    }
+
+    private fun playbackStateReady(player: Player) = player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING
+
+    /** The book played to its end. */
+    private fun onFinished(current: Loaded) {
+        if (current.casting) current.lastCastPosition = current.timeline.duration
+        _state.update { it.copy(finished = true, playing = false, buffering = false, position = current.timeline.duration) }
+        main.launch { sync(current, finished = true) }
     }
 
     /**
@@ -716,13 +810,19 @@ class AudioPlayerController @Inject constructor(
         fading = false
         shake.stop()
         listening.setPlaying(current.account.id, null)
-        val pos = current.timeline.positionOf(current.player.currentMediaItemIndex, current.player.currentPosition)
-        val finished = current.player.playbackState == Player.STATE_ENDED
+        val pos = positionOf(current)
+        val finished = current.player.playbackState == Player.STATE_ENDED || current.casting && _state.value.finished
         val now = SystemClock.elapsedRealtime()
         val listenedMs = current.unsyncedListenedMs + (current.playingSince?.let { now - it } ?: 0L)
         // The session lets go of the player before it's released.
         showOnSession(null)
-        current.player.release()
+        if (current.casting) {
+            // The receiver stops the book but stays connected, ready for the next one.
+            current.castListener?.let(current.player::removeListener)
+            current.player.stop()
+            current.player.clearMediaItems()
+        }
+        current.localPlayer.release()
         // Finish on the application scope: closing the player screen mustn't lose the last position.
         background.launch {
             var onServer = false
@@ -734,6 +834,233 @@ class AudioPlayerController @Inject constructor(
             }
             listening.save(current.account.id, current.itemId, if (finished) current.timeline.duration else pos, current.timeline.duration, finished, onServer)
         }
+    }
+
+    // Casting. The book plays on one player at a time: the phone's [Loaded.localPlayer], or the Cast
+    // receiver's while a Cast session is up. The media session follows whichever plays, as it does
+    // from book to book, so the notification, lock screen and car screens control the receiver too.
+    // Positions, chapters, syncing, the sleep timer and bookmarks all go through the same code; only
+    // the fade before the sleep timer pauses is left out (the receiver's volume is the TV's).
+
+    private fun onCastSessionChanged(available: Boolean) {
+        val current = loaded ?: return
+        if (available && !current.casting) {
+            startCasting(current)
+        } else if (!available && current.casting) {
+            backToPhone(current, error = null)
+        }
+    }
+
+    /** Why [current] can't play on a receiver, or null when it can. */
+    private fun castBlocker(current: Loaded): String? {
+        val session = current.serverSession
+        return when {
+            session == null -> "Can't cast this book now: the server didn't open a playback session. Check the connection and try again."
+            session.audioTracks.isEmpty() -> "Can't cast this book: the server sent no audio files for it."
+            else -> null
+        }
+    }
+
+    /** The token for receiver addresses that need one, see [CastUrls]. */
+    private suspend fun castToken(current: Loaded): String? = try {
+        current.client.accessToken()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
+    /** A Cast session started while [current] was loaded: move it to the receiver where it is. */
+    private fun startCasting(current: Loaded) {
+        castBlocker(current)?.let { message ->
+            _state.update { it.copy(error = message) }
+            // Leave the phone's speaker quiet while the user expects the TV.
+            current.player.pause()
+            return
+        }
+        // After the Cast player's own session callback has finished bringing its state up to date.
+        main.launch(Dispatchers.Main) {
+            val token = castToken(current)
+            if (loaded !== current || current.casting) return@launch
+            val remote = cast.remotePlayer() ?: return@launch
+            // A session that resumed (after a network blip) may still be playing this book: carry on with it.
+            val resumed = remote.playbackState != Player.STATE_IDLE &&
+                remote.currentMediaItem?.mediaId?.startsWith("${current.itemId}#") == true
+            castTo(current, remote, position(), current.player.playWhenReady, token, load = !resumed)
+        }
+    }
+
+    /**
+     * Hands [current] to [remote] at [position] (book seconds), playing when [play]. Without [load],
+     * the receiver already plays the book and is only taken over.
+     */
+    private fun castTo(current: Loaded, remote: Player, position: Double, play: Boolean, token: String?, load: Boolean = true) {
+        val session = current.serverSession ?: return
+        val tracks = session.audioTracks.sortedBy { it.startOffset }
+        if (tracks.isEmpty()) return
+        val castTimeline = AudioTimeline(tracks.map { TrackSpan(it.startOffset, it.duration) }, current.timeline.chapters, current.timeline.duration)
+        // Listening time so far was on the phone.
+        stopListeningClock(current)
+        current.castListener?.let(remote::removeListener)
+        current.castTimeline = castTimeline
+        current.player = remote
+        current.localPlayer.pause()
+        fullVolume(current)
+        fading = false
+        if (!load) {
+            current.castPending = null
+            current.castListener = listenerFor(current, remote).also(remote::addListener)
+            showOnSession(SkipPlayer(remote, this))
+            val now = positionOf(current)
+            if (remote.isPlaying) current.playingSince = SystemClock.elapsedRealtime()
+            _state.update { it.copy(castDevice = cast.device.value, position = now, playing = remote.isPlaying, buffering = false, error = null) }
+            return
+        }
+        val items = castItems(current, session, tracks, token)
+        val target = CastHandover.at(position, castTimeline)
+        current.castPending = target.position
+        current.castStart = target.position
+        current.lastCastPosition = target.position
+        current.castLoadAt = SystemClock.elapsedRealtime()
+        // Before the queue loads: the receiver starts playing (or not) with it.
+        remote.playWhenReady = play
+        val listener = listenerFor(current, remote)
+        current.castListener = listener
+        remote.addListener(listener)
+        remote.setMediaItems(items, target.index, target.offsetMs)
+        remote.prepare()
+        showOnSession(SkipPlayer(remote, this))
+        _state.update {
+            it.copy(
+                castDevice = cast.device.value,
+                position = target.position,
+                playing = false,
+                buffering = true,
+                finished = false,
+                error = null,
+            )
+        }
+    }
+
+    /** Loads the book on the receiver again, at [position]: after the receiver stopped or finished. */
+    private fun recast(current: Loaded, position: Double, play: Boolean) {
+        val remote = current.player
+        main.launch {
+            val token = castToken(current)
+            if (loaded !== current || !current.casting || current.player !== remote) return@launch
+            castTo(current, remote, position, play, token)
+            if (play) onPlaybackStarted(current)
+        }
+    }
+
+    /** The receiver has stopped: nothing is loaded on it now (it never reports "ended"). */
+    private fun castIdle(current: Loaded): Boolean =
+        current.casting && current.castPending == null && current.player.playbackState == Player.STATE_IDLE
+
+    /** The book's files as the receiver plays them: addresses with their own access, and what the TV shows. */
+    private fun castItems(current: Loaded, session: AbsPlaybackSession, tracks: List<com.absreader.sync.abs.AbsAudioTrack>, token: String?): List<MediaItem> {
+        val version = current.account.serverVersion
+        val cover = Uri.parse(CastUrls.cover(current.client.coverUrl(current.itemId, width = CAST_COVER_WIDTH), version, token))
+        val metadata = MediaMetadata.Builder()
+            .setTitle(current.title)
+            .setArtist(current.author)
+            .setAlbumTitle(current.title)
+            // The Default Media Receiver shows a music track's title, artist and cover; it has no audiobook layout.
+            .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+            .setArtworkUri(cover)
+            .build()
+        return tracks.mapIndexed { index, track ->
+            MediaItem.Builder()
+                .setUri(CastUrls.track(current.client.baseUrl, track, session.id, current.sessionOpen, version, token))
+                .setMediaId("${current.itemId}#$index")
+                .setMimeType(CastUrls.mimeType(track))
+                .setMediaMetadata(metadata)
+                .build()
+        }
+    }
+
+    /** What the receiver's player reports while casting. */
+    private fun onCastPlaybackState(current: Loaded, playbackState: Int) {
+        val remote = current.player
+        val pending = current.castPending
+        if (pending != null) {
+            // Loaded once it plays the book's files; then the speed (a load doesn't carry it) and any seek made meanwhile.
+            val ours = remote.currentMediaItem?.mediaId?.startsWith("${current.itemId}#") == true
+            if (playbackState == Player.STATE_READY && ours) {
+                current.castPending = null
+                remote.setPlaybackSpeed(CastHandover.speed(_state.value.speed))
+                if (abs(pending - current.castStart) > CAST_SEEK_SLACK_S) {
+                    val target = CastHandover.at(pending, current.tracks)
+                    remote.seekTo(target.index, target.offsetMs)
+                }
+                _state.update { it.copy(buffering = false, position = pending) }
+            }
+            return
+        }
+        if (playbackState == Player.STATE_IDLE && CastHandover.finished(current.lastCastPosition, current.timeline.duration)) {
+            onFinished(current)
+        }
+    }
+
+    /** A receiver that hasn't started the book in a while couldn't load it. */
+    private fun checkCastLoad(current: Loaded) {
+        if (!current.casting || current.castPending == null) return
+        if (SystemClock.elapsedRealtime() - current.castLoadAt < CAST_LOAD_TIMEOUT_MS) return
+        if (current.player.playbackState == Player.STATE_READY || current.player.playbackState == Player.STATE_BUFFERING) return
+        backToPhone(
+            current,
+            error = "The Cast device couldn't play this book. It needs to reach the server at ${current.client.baseUrl} itself.",
+        )
+    }
+
+    /** The Cast session ended (or the receiver failed): the phone takes over, paused, where the receiver was. */
+    private fun backToPhone(current: Loaded, error: String?) {
+        val remote = current.player
+        val castTimeline = current.castTimeline ?: return
+        val position = current.castPending
+            ?: if (remote.currentTimeline.isEmpty) current.lastCastPosition else castTimeline.positionOf(remote.currentMediaItemIndex, remote.currentPosition)
+        stopListeningClock(current)
+        current.castListener?.let(remote::removeListener)
+        current.castListener = null
+        if (error != null) {
+            // The session is still up: stop what the receiver was trying.
+            remote.stop()
+            remote.clearMediaItems()
+        }
+        current.player = current.localPlayer
+        current.castTimeline = null
+        current.castPending = null
+        val local = current.localPlayer
+        val target = CastHandover.at(position, current.timeline)
+        local.playWhenReady = false
+        local.seekTo(target.index, target.offsetMs)
+        if (local.playbackState == Player.STATE_IDLE) local.prepare()
+        local.setPlaybackSpeed(_state.value.speed)
+        current.lastLocalChangeAt = SystemClock.elapsedRealtime()
+        current.pausedAt = null
+        showOnSession(SkipPlayer(local, this))
+        val finished = _state.value.finished
+        _state.update {
+            it.copy(
+                castDevice = null,
+                playing = false,
+                buffering = false,
+                position = if (finished) current.timeline.duration else target.position,
+                chapterIndex = current.timeline.chapterIndexAt(target.position),
+                error = error,
+            )
+        }
+        listening.setPlaying(current.account.id, null)
+        updateShakeSensor()
+        if (!finished) main.launch { sync(current, finished = false) }
+    }
+
+    /** Counts the listening time up to now and stops the clock, when one player hands over to the other. */
+    private fun stopListeningClock(current: Loaded) {
+        val now = SystemClock.elapsedRealtime()
+        current.playingSince?.let { current.unsyncedListenedMs += now - it }
+        // The player taking over starts the clock again once it plays.
+        current.playingSince = null
     }
 
     private fun buildPlayer(okHttp: OkHttpClient, local: Boolean): ExoPlayer =
@@ -837,6 +1164,11 @@ class AudioPlayerController @Inject constructor(
         /** How long a downloaded book waits for the server's session before playing without one. */
         private const val LOCAL_SESSION_TIMEOUT_MS = 4_000L
         private const val MAX_COVER_BYTES = 2 * 1024 * 1024
+        /** How long a receiver may take to start a book before the phone takes it back (ms). */
+        private const val CAST_LOAD_TIMEOUT_MS = 30_000L
+        /** A seek made while the receiver loaded is applied when it's further than this from the start (seconds). */
+        private const val CAST_SEEK_SLACK_S = 1.0
+        private const val CAST_COVER_WIDTH = 800
         private const val KEY_SPEED = "speed"
         private const val KEY_DEVICE_ID = "device_id"
 

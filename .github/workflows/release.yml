@@ -1,6 +1,9 @@
 name: Release
 
-# Push a tag like v0.5.0 to build a signed release APK and attach it to a GitHub release.
+# Push a tag like v0.5.0 to build the signed release APKs and attach them to a GitHub release:
+#   abs-reader-<tag>.apk            the foss build (no Google libraries), the same name as every earlier
+#                                   release, so installed apps keep updating from it
+#   abs-reader-with-cast-<tag>.apk  the play build, which adds Google Cast (needs Google Play Services)
 on:
   push:
     tags: ["v*"]
@@ -39,14 +42,19 @@ jobs:
           ABS_READER_KEY_ALIAS: ${{ secrets.ABS_READER_KEY_ALIAS }}
           ABS_READER_KEY_PASSWORD: ${{ secrets.ABS_READER_KEY_PASSWORD }}
           HARDCOVER_CLIENT_ID: ${{ secrets.HARDCOVER_CLIENT_ID }}
-        run: ./gradlew :app:testDebugUnitTest :app:assembleRelease
+        run: ./gradlew :app:testFossDebugUnitTest :app:assembleFossRelease :app:assemblePlayRelease
 
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          cp app/build/outputs/apk/release/app-release.apk "abs-reader-$TAG.apk"
+          cp app/build/outputs/apk/foss/release/app-foss-release.apk "abs-reader-$TAG.apk"
+          cp app/build/outputs/apk/play/release/app-play-release.apk "abs-reader-with-cast-$TAG.apk"
           notes="fastlane/metadata/android/en-US/changelogs/$(grep -oP 'versionCode = \K[0-9]+' app/build.gradle.kts).txt"
-          gh release create "$TAG" "abs-reader-$TAG.apk" --title "ABS Reader $TAG" \
+          # A draft until both APKs are attached, so no app sees the release half-made. The foss APK is
+          # uploaded first and on its own: updaters from before the play build took a release's first APK.
+          gh release create "$TAG" "abs-reader-$TAG.apk" --draft --title "ABS Reader $TAG" \
             $( [ -f "$notes" ] && echo --notes-file "$notes" || echo --generate-notes )
+          gh release upload "$TAG" "abs-reader-with-cast-$TAG.apk"
+          gh release edit "$TAG" --draft=false

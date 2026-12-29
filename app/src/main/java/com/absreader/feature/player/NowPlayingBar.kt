@@ -30,6 +30,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.absreader.audio.AudioPlayerController
 import com.absreader.audio.AudioState
+import com.absreader.cast.CastButton
 import com.absreader.ui.components.BookCover
 import com.absreader.ui.components.LoadingIndicator
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -77,7 +78,10 @@ fun NowPlayingBar(onOpen: (itemId: String) -> Unit, modifier: Modifier = Modifie
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    val subtitle = state.error ?: state.chapter?.title?.takeIf { it.isNotBlank() } ?: state.author
+                    val subtitle = state.error
+                        ?: state.castDevice?.let { "On $it" }
+                        ?: state.chapter?.title?.takeIf { it.isNotBlank() }
+                        ?: state.author
                     subtitle?.let {
                         Text(
                             it,
@@ -88,6 +92,8 @@ fun NowPlayingBar(onOpen: (itemId: String) -> Unit, modifier: Modifier = Modifie
                         )
                     }
                 }
+                // While casting, the Cast button shows the device is connected and can disconnect it.
+                if (state.castDevice != null) CastButton()
                 when {
                     state.loading || (state.buffering && state.playing) -> LoadingIndicator(small = 24.dp)
                     state.error != null && state.duration <= 0 -> Unit

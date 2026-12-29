@@ -55,6 +55,8 @@ class UpdateChecker(
     private val http: HttpClient,
     private val repo: String,
     private val installedVersion: String,
+    /** The installed build's flavor (BuildConfig.FLAVOR): it updates from its own APK, see [UpdateAssets]. */
+    private val flavor: String = "foss",
 ) {
     /** The newer release, or null when the installed version is current. */
     suspend fun check(): AvailableUpdate? {
@@ -76,8 +78,8 @@ class UpdateChecker(
         val latest = Version.parse(release.tagName) ?: return null
         val installed = Version.parse(installedVersion) ?: return null
         if (latest <= installed) return null
-        val apk = release.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
-            ?: throw UpdateException("Release ${release.tagName} has no APK attached.")
+        val apk = UpdateAssets.pick(release.assets, flavor)
+            ?: throw UpdateException("Release ${release.tagName} has no APK attached for this build.")
         return AvailableUpdate(
             version = latest.toString(),
             notes = release.body.orEmpty().trim(),

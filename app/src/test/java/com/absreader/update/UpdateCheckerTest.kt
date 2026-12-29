@@ -35,7 +35,13 @@ class UpdateCheckerTest {
          ${digest?.let { ",\"digest\":\"$it\"" } ?: ""}}]}
     """
 
-    private fun checker(installed: String, status: HttpStatusCode = HttpStatusCode.OK, json: String = "{}", apk: ByteArray = apkBytes) =
+    private fun checker(
+        installed: String,
+        status: HttpStatusCode = HttpStatusCode.OK,
+        json: String = "{}",
+        apk: ByteArray = apkBytes,
+        flavor: String = "foss",
+    ) =
         UpdateChecker(
             HttpClient(MockEngine { request ->
                 val url = request.url.toString()
@@ -52,6 +58,7 @@ class UpdateCheckerTest {
             },
             repo = "o/r",
             installedVersion = installed,
+            flavor = flavor,
         )
 
     @Test fun `compares versions numerically`() {
@@ -83,6 +90,19 @@ class UpdateCheckerTest {
             checker("0.7.0", json = """{"tag_name":"v0.8.0","assets":[{"name":"notes.txt","browser_download_url":"x"}]}""").check()
         }.exceptionOrNull()
         assertTrue(noApk is UpdateException)
+    }
+
+    @Test fun `each build updates from its own APK`() = runTest {
+        val json = """
+            {"tag_name":"v0.8.0","draft":false,"prerelease":false,"assets":[
+             {"name":"abs-reader-v0.8.0.apk","size":10,"browser_download_url":"https://github.com/o/r/releases/download/v0.8.0/abs-reader-v0.8.0.apk"},
+             {"name":"abs-reader-with-cast-v0.8.0.apk","size":12,"browser_download_url":"https://github.com/o/r/releases/download/v0.8.0/abs-reader-with-cast-v0.8.0.apk"}]}
+        """
+        assertEquals("abs-reader-v0.8.0.apk", checker("0.7.0", json = json, flavor = "foss").check()!!.apk.name)
+        assertEquals("abs-reader-with-cast-v0.8.0.apk", checker("0.7.0", json = json, flavor = "play").check()!!.apk.name)
+        // A release with only the foss APK has nothing for the play build.
+        val fossOnly = runCatching { checker("0.7.0", json = release("v0.8.0"), flavor = "play").check() }.exceptionOrNull()
+        assertTrue(fossOnly is UpdateException)
     }
 
     @Test fun `downloads and verifies the APK`() = runTest {

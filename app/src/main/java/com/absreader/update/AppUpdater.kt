@@ -50,7 +50,7 @@ class AppUpdater @Inject constructor(
     private val settings: SettingsRepository,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
-    private val checker = UpdateChecker(http, BuildConfig.UPDATE_REPO, BuildConfig.VERSION_NAME)
+    private val checker = UpdateChecker(http, BuildConfig.UPDATE_REPO, BuildConfig.VERSION_NAME, BuildConfig.FLAVOR)
 
     /** False in builds without an update repository (forks can set UPDATE_REPO). */
     val supported: Boolean = BuildConfig.UPDATE_REPO.isNotBlank()

@@ -22,6 +22,7 @@ class AbsReaderApp : Application(), Configuration.Provider, SingletonImageLoader
     @Inject lateinit var liveSync: com.absreader.sync.LiveSyncManager
     @Inject lateinit var trackers: com.absreader.trackers.TrackerRepository
     @Inject @com.absreader.di.ApplicationScope lateinit var appScope: kotlinx.coroutines.CoroutineScope
+    @Inject lateinit var cast: com.absreader.cast.CastBridge
 
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder().setWorkerFactory(workerFactory).build()
@@ -31,6 +32,8 @@ class AbsReaderApp : Application(), Configuration.Provider, SingletonImageLoader
         syncScheduler.schedulePeriodic()
         liveSync.start()
         appScope.launch { runCatching { trackers.removeRetiredTrackers() } }
+        // Google Cast, in the build that has it; must start on the main thread before the Cast button shows.
+        cast.initialize()
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader {

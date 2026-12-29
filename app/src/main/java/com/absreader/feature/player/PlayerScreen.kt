@@ -85,6 +85,8 @@ import com.absreader.audio.AudioSleepTimer
 import com.absreader.audio.AudioState
 import com.absreader.audio.formatClock
 import com.absreader.audio.formatLength
+import com.absreader.cast.CastButton
+import com.absreader.cast.CastHandover
 import com.absreader.ui.components.BookCover
 import com.absreader.ui.components.LoadingIndicator
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -165,6 +167,8 @@ fun PlayerScreen(itemId: String, onBack: () -> Unit, viewModel: PlayerViewModel 
                 title = {},
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 actions = {
+                    // Only in the build with Google Cast; shows once a Cast device can be picked.
+                    if (!locked) CastButton()
                     IconToggleButton(checked = locked, onCheckedChange = { locked = it }) {
                         Icon(
                             if (locked) Icons.Filled.Lock else Icons.Filled.LockOpen,
@@ -198,7 +202,17 @@ fun PlayerScreen(itemId: String, onBack: () -> Unit, viewModel: PlayerViewModel 
                 overflow = TextOverflow.Ellipsis,
             )
             state.author?.let { Text(it, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary) }
-            if (state.local) {
+            val device = state.castDevice
+            if (device != null) {
+                Text("Playing on $device", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                if (CastHandover.limited(state.speed)) {
+                    Text(
+                        "Cast devices play at ${speedLabel(CastHandover.speed(state.speed))} at most.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else if (state.local) {
                 Text("Playing the download", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
 

@@ -101,10 +101,22 @@ Without it, the app builds normally and Hardcover connects with an API token onl
 Requirements: JDK 17+ and the Android SDK with platform `android-37.2`.
 
 ```bash
-./gradlew :app:assembleDebug
+./gradlew :app:assembleFossDebug
 ```
 
-The APK is written to `app/build/outputs/apk/debug/`.
+The APK is written to `app/build/outputs/apk/foss/debug/`.
+
+The app has two build flavors with the same application id and signing, so either installs over
+the other:
+
+- `foss` (the default): no Google libraries. This is the main release APK and the one for F-Droid
+  (an F-Droid recipe builds it with `gradle: [foss]`).
+- `play`: adds Google Cast for audiobooks (Media3's Cast player on Google's Default Media Receiver),
+  which needs Google Play Services on the phone. Build it with `./gradlew :app:assemblePlayDebug`;
+  the APK is in `app/build/outputs/apk/play/debug/`.
+
+Cast code lives in `app/src/play/`, a stand-in that never casts in `app/src/foss/`, and
+`app/src/main/` imports neither; CI checks that the foss build depends on no Google Play Services.
 
 ## Releasing
 
@@ -125,14 +137,16 @@ git tag v0.5.0
 git push origin v0.5.0
 ```
 
-The Release workflow runs the tests, builds the signed APK and attaches it to a GitHub release,
-using `fastlane/metadata/android/en-US/changelogs/<versionCode>.txt` as the notes.
+The Release workflow runs the tests, builds both signed APKs and attaches them to a GitHub release,
+using `fastlane/metadata/android/en-US/changelogs/<versionCode>.txt` as the notes:
+`abs-reader-<tag>.apk` is the foss build and `abs-reader-with-cast-<tag>.apk` the play build.
 
 ### App updates
 
 The app updates itself from this repository's latest GitHub release. Release builds check when
 they start, at most twice a day; anyone can check from Settings > About. The app compares the
-release tag (`v0.8.0`) with its `versionName`, downloads the release's APK, verifies it against
+release tag (`v0.8.0`) with its `versionName`, downloads the release's APK for its own flavor (the
+foss build takes `abs-reader-<tag>.apk`, the play build `abs-reader-with-cast-<tag>.apk`), verifies it against
 GitHub's SHA-256 digest, and hands it to Android's installer. Android checks that the APK is
 signed with the same key, so updates only install over builds signed with the release key.
 Bump `versionName` and `versionCode` before tagging. To update from a fork's releases, set the
@@ -146,13 +160,13 @@ F-Droid also requires an open-source license, which this repository doesn't have
 `fastlane/.../phoneScreenshots` are rendered on the JVM with Robolectric, no device needed:
 
 ```bash
-SCREENSHOTS_DIR=/tmp/shots ./gradlew :app:testDebugUnitTest --tests '*Screenshots*'
+SCREENSHOTS_DIR=/tmp/shots ./gradlew :app:testFossDebugUnitTest --tests '*Screenshots*'
 ```
 
 ## Tests
 
 ```bash
-./gradlew :app:testDebugUnitTest
+./gradlew :app:testFossDebugUnitTest
 ```
 
 To also run the integration tests against a real Audiobookshelf server, set:
