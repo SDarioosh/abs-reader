@@ -22,9 +22,6 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Unit tests
         run: ./gradlew :app:testDebugUnitTest
-      - name: Print schema 7 (temporary)
-        if: always()
-        run: echo "SCHEMA7 $(base64 -w0 app/schemas/*/7.json)"
       # Room writes each new database version's schema here; keep it to commit alongside the change.
       - uses: actions/upload-artifact@v4
         if: always()
