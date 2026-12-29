@@ -215,6 +215,70 @@ class HardcoverSyncTest {
         assertEquals("21", result.readId)
     }
 
+    /** Hardcover's own read for a book added on the audiobook edition: no progress yet. */
+    private val newAudioRead = """{"id":31,"progress_pages":null,"started_at":"2026-12-29","edition":{"id":300,"pages":null,"reading_format_id":2}}"""
+
+    /** Answers the entry lookups after the book is added with [lookups] in turn, then the last one again. */
+    private fun addedBookShowsAs(vararg lookups: String) {
+        answers += "mutation Add(" to """{"data":{"insert_user_book":{"id":5,"error":null}}}"""
+        answers += "mutation Listened" to """{"data":{"update_user_book_read":{"id":31,"error":null}}}"""
+        answers += "mutation StartListening" to """{"data":{"insert_user_book_read":{"id":32,"error":null}}}"""
+        onRequest = { query ->
+            if ("query Mine" in query) {
+                answers.removeAll { it.first == "query Mine" }
+                val look = calls("query Mine").size - 2
+                val rows = if (look < 0) "" else lookups[minOf(look, lookups.lastIndex)]
+                answers += "query Mine" to """{"data":{"user_books":[$rows]}}"""
+            }
+        }
+    }
+
+    private suspend fun listenToNewBook() = tracker.push(
+        TrackerBook("100", "Beyond Order", pages = 432, editionId = "200"), ReadingStatus.Reading, 0.5, PushResult(), AudioEdition("300", 36_000),
+    )
+
+    @Test fun `a newly added audiobook gets its time once Hardcover shows the entry and its read`() = runTest {
+        connect()
+        addedBookShowsAs(
+            "",
+            """{"id":5,"status_id":2,"user_book_reads":[]}""",
+            """{"id":5,"status_id":2,"user_book_reads":[$newAudioRead]}""",
+        )
+        val result = listenToNewBook()
+        assertEquals(1, calls("mutation Add(").size)
+        val call = calls("mutation Listened").single().second
+        assertEquals("31", call["id"]!!.jsonPrimitive.content)
+        assertEquals("18000", call["o"]!!.jsonObject["progress_seconds"]!!.jsonPrimitive.content)
+        // No second read next to Hardcover's own.
+        assertTrue(calls("mutation StartListening").isEmpty())
+        assertEquals("31", result.readId)
+    }
+
+    @Test fun `a newly added audiobook without a read of its own gets one`() = runTest {
+        connect()
+        addedBookShowsAs("""{"id":5,"status_id":2,"user_book_reads":[]}""")
+        assertEquals("32", listenToNewBook().readId)
+        assertEquals("5", calls("mutation StartListening").single().second["ub"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun `an added book that doesn't show yet is synced again later, without an error`() = runTest {
+        connect()
+        linkBook(userBookId = null)
+        db.trackerLinkDao().upsert(db.trackerLinkDao().get("a", "item", "Hardcover")!!.copy(audioEditionId = "300", audioSeconds = 36_000))
+        db.listeningDao().upsert(ListeningEntity("a", "item", currentTime = 18_000.0, duration = 36_000.0, isFinished = false, localUpdatedAt = 1, remoteUpdatedAt = 0, dirty = false))
+        addedBookShowsAs("")
+        assertTrue(repo.pushAll())
+        assertNull(db.trackerLinkDao().get("a", "item", "Hardcover")!!.lastError)
+        assertTrue(calls("mutation Listened").isEmpty())
+        // The next sync finds the entry and sends the time, without adding the book again.
+        onRequest = {}
+        answers.removeAll { it.first == "query Mine" }
+        answers += "query Mine" to """{"data":{"user_books":[{"id":5,"status_id":2,"user_book_reads":[$newAudioRead]}]}}"""
+        assertFalse(repo.pushAll())
+        assertEquals(1, calls("mutation Add(").size)
+        assertEquals("18000", calls("mutation Listened").single().second["o"]!!.jsonObject["progress_seconds"]!!.jsonPrimitive.content)
+    }
+
     @Test fun `listening updates the open audiobook read and keeps its start date`() = runTest {
         connect()
         val audioRead = """{"id":11,"progress_pages":null,"started_at":"2026-12-01","edition":{"id":300,"pages":null,"reading_format_id":2}}"""
@@ -500,6 +564,51 @@ class HardcoverSyncTest {
         assertTrue(calls("insert_user_book_read(").isEmpty())
         assertTrue(calls("update_user_book_read(").isEmpty())
         assertEquals("Read", db.trackerLinkDao().get("a", "item", "Hardcover")!!.lastPushedStatus)
+    }
+
+    /** Three matched books on Hardcover, all sent already. */
+    private suspend fun linkThreeSentBooks() {
+        for (n in 1..3) {
+            db.trackerLinkDao().upsert(
+                TrackerLinkEntity(
+                    "a", "item$n", TrackerId.Hardcover.name, remoteBookId = "10$n", title = "Book $n", pages = 600,
+                    lastPushedStatus = "Reading", lastPushedProgress = 0.5, lastSyncedAt = 1_000,
+                ),
+            )
+            db.progressDao().upsert(ProgressEntity("a", "item$n", null, 0.5, null, false, 1, 0, dirty = false))
+        }
+        answers += "query Mine" to """{"data":{"user_books":[{"id":5,"status_id":2,"user_book_reads":[{"id":9,"progress_pages":1}]}]}}"""
+        answers += "update_user_book_read(" to """{"data":{"update_user_book_read":{"id":9,"error":null}}}"""
+    }
+
+    /** The Hardcover ids of the books looked up, in order. */
+    private fun booksAsked() = calls("query Mine").map { it.second["b"]!!.jsonPrimitive.content }
+
+    @Test fun `updating one book now sends only that book, and others that moved`() = runTest {
+        connect()
+        linkThreeSentBooks()
+        db.progressDao().upsert(ProgressEntity("a", "item3", null, 0.7, null, false, 1, 0, dirty = false))
+        assertFalse(repo.pushAll(force = true, only = BookKey("a", "item2"), forcedAt = 2_000))
+        assertEquals(setOf("102", "103"), booksAsked().toSet())
+    }
+
+    @Test fun `a rate limited sync stops, and the retry sends only the books left`() = runTest {
+        connect()
+        linkThreeSentBooks()
+        statusBody = "Throttled"
+        onRequest = { if (calls("query Mine").size == 2) status = HttpStatusCode.TooManyRequests }
+        assertTrue(repo.pushAll(force = true, forcedAt = 2_000))
+        val first = booksAsked()
+        // The second book was refused and the third wasn't tried.
+        assertEquals(2, first.size)
+        assertEquals(1, db.trackerLinkDao().getEnabled().count { it.lastError != null })
+
+        onRequest = {}
+        status = HttpStatusCode.OK
+        requests.clear()
+        assertFalse(repo.pushAll(force = true, forcedAt = 2_000))
+        assertEquals(setOf("101", "102", "103") - first[0], booksAsked().toSet())
+        assertTrue(db.trackerLinkDao().getEnabled().all { it.lastError == null })
     }
 
     @Test fun `syncing a read book again doesn't add another read`() = runTest {

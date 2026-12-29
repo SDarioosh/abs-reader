@@ -19,6 +19,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -171,7 +172,7 @@ class HardcoverTracker @Inject constructor(
             return PushResult(userBookId = entry.id.toString(), readId = previous.readId)
         }
         if (entry == null) {
-            val created = graphql(
+            graphql(
                 """mutation Add(${'$'}o: UserBookCreateInput!) { insert_user_book(object: ${'$'}o) { id error } }""",
                 buildJsonObject {
                     put("o", buildJsonObject {
@@ -181,8 +182,7 @@ class HardcoverTracker @Inject constructor(
                     })
                 },
             ).mutationResult("insert_user_book")
-            created.int("id") ?: throw TrackerException.Failed("Hardcover didn't add the book.")
-            entry = findUserBook(userId, bookId, audio = audioSeconds != null, audioEditionId = editionId) ?: throw TrackerException.Failed("Hardcover didn't add the book.")
+            entry = awaitNewUserBook(userId, bookId, audio = audioSeconds != null, audioEditionId = editionId, withRead = status == ReadingStatus.Reading)
         } else if (entry.statusId != wanted) {
             // Moving a Read book back to Currently Reading starts a re-read on Hardcover.
             val entryId = entry.id
@@ -294,6 +294,22 @@ class HardcoverTracker @Inject constructor(
     /** [readId] is the open (unfinished) read, if any. */
     private data class UserBook(val id: Int, val statusId: Int?, val readId: Int?, val readPages: Int?, val readStartedAt: LocalDate? = null)
 
+    /**
+     * The entry for a book that was just added. Hardcover can take a moment to show it, and the read
+     * it opens itself for a book being read ([withRead]): writing progress before that read shows
+     * would add a second one. An entry still without a read after the last look is used as it is; no
+     * entry at all is worth another sync later, which finds it.
+     */
+    private suspend fun awaitNewUserBook(userId: Int, bookId: Int, audio: Boolean, audioEditionId: Int?, withRead: Boolean): UserBook {
+        var found = findUserBook(userId, bookId, audio, audioEditionId)
+        for (wait in NEW_ENTRY_WAITS_MS) {
+            if (found != null && (!withRead || found.readId != null)) break
+            delay(wait)
+            found = findUserBook(userId, bookId, audio, audioEditionId) ?: found
+        }
+        return found ?: throw TrackerException.Network(id, java.io.IOException("The added book doesn't show yet"))
+    }
+
     private suspend fun findUserBook(userId: Int, bookId: Int, audio: Boolean, audioEditionId: Int?): UserBook? {
         val data = graphql(
             """
@@ -382,6 +398,8 @@ class HardcoverTracker @Inject constructor(
     }
 
     companion object {
+        /** Pauses between looks for a book that was just added. */
+        private val NEW_ENTRY_WAITS_MS = longArrayOf(500, 1_000, 2_000, 3_000)
         private const val ME_QUERY = "query { me { id username } }"
         private val READ_FINISHED_ON = """query ReadFinishedOn(${'$'}ub: Int!, ${'$'}d: date!) { user_book_reads(where: {user_book_id: {_eq: ${'$'}ub}, finished_at: {_eq: ${'$'}d}}, limit: 1) { id } }"""
         private val UPDATE_READ = """mutation FinishRead(${'$'}id: Int!, ${'$'}o: DatesReadInput!) { update_user_book_read(id: ${'$'}id, object: ${'$'}o) { id error } }"""

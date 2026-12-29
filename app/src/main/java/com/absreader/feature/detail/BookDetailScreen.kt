@@ -147,7 +147,12 @@ class BookDetailViewModel @Inject constructor(
         viewModelScope.launch { trackers.setEnabled(link, enabled) }
     }
 
-    fun syncTrackers() = trackerSync.schedule(delaySeconds = 0, force = true)
+    /** Sends this book's progress again even if it hasn't moved. */
+    fun syncTrackers() {
+        val account = accounts.activeAccount.value ?: return
+        val item = itemId.value ?: return
+        trackerSync.schedule(delaySeconds = 0, force = true, only = com.absreader.trackers.BookKey(account.id, item))
+    }
 
     // --- Hardcover ---------------------------------------------------------------------------
 

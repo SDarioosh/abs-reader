@@ -170,27 +170,40 @@ class TrackerRepository internal constructor(
      * Pushes every enabled link whose progress moved. Returns true if something should be retried
      * later (network or rate limit). [force] sends progress that hasn't moved too; of a book both
      * read and listened to, only the kind used last, since the book has one status on the tracker.
+     * With [only], just that book is forced; the others still go if they moved. A forced sync that
+     * runs again after a failure passes when it was asked for as [forcedAt], so books sent since
+     * then aren't sent again. A tracker that limits requests gets no more of them in this run.
      */
-    suspend fun pushAll(force: Boolean = false): Boolean {
+    suspend fun pushAll(force: Boolean = false, only: BookKey? = null, forcedAt: Long = Long.MAX_VALUE): Boolean {
         var retry = false
+        val limited = mutableSetOf<String>()
         val connected = connected().map { it.id.name }.toSet()
         for (link in links.getEnabled()) {
-            if (link.tracker !in connected) continue
+            if (link.tracker !in connected || link.tracker in limited) continue
             val tracker = all.firstOrNull { it.id.name == link.tracker } ?: continue
             val p = progress.get(link.accountId, link.itemId)
             val l = listening?.get(link.accountId, link.itemId)
             val listenedLast = TrackerMatcher.listenedLast(p, l)
+            val forceLink = force && (only == null || only == BookKey(link.accountId, link.itemId)) &&
+                (link.lastError != null || (link.lastSyncedAt ?: 0) < forcedAt)
             // The kind used last goes last, so the book's status ends up as its.
             for (audio in listOf(!listenedLast, listenedLast)) {
                 // Read again: the first push may have changed the link.
                 val current = links.get(link.accountId, link.itemId, link.tracker) ?: break
-                val forced = force && audio == listenedLast
-                val again = if (audio) l != null && pushListening(tracker, current, l, forced) else p != null && pushReading(tracker, current, p, forced)
-                if (again) retry = true
+                val forced = forceLink && audio == listenedLast
+                try {
+                    val again = if (audio) l != null && pushListening(tracker, current, l, forced) else p != null && pushReading(tracker, current, p, forced)
+                    if (again) retry = true
+                } catch (e: TrackerException.RateLimited) {
+                    updateLink(link) { it.copy(lastError = e.message) }
+                    limited += link.tracker
+                    retry = true
+                    break
+                }
             }
         }
         hardcoverService?.let { service ->
-            if (TrackerId.Hardcover.name in connected) {
+            if (TrackerId.Hardcover.name in connected && TrackerId.Hardcover.name !in limited) {
                 if (pushRatings(service)) retry = true
                 when (pushJournal(service)) {
                     JournalRun.Retry -> retry = true
@@ -203,7 +216,7 @@ class TrackerRepository internal constructor(
         return retry
     }
 
-    /** Pushes the ebook position. Returns true if it should be retried later. */
+    /** Pushes the ebook position. Returns true if it should be retried later; throws when rate limited. */
     private suspend fun pushReading(tracker: Tracker, link: TrackerLinkEntity, p: ProgressEntity, force: Boolean): Boolean {
         val status = TrackerMatcher.statusFor(p.progress, p.isFinished) ?: return false
         if (!force && !TrackerMatcher.needsPush(status, p.progress, link.lastPushedStatus, link.lastPushedProgress)) return false
@@ -229,8 +242,7 @@ class TrackerRepository internal constructor(
         } catch (e: TrackerException.Network) {
             return true
         } catch (e: TrackerException.RateLimited) {
-            updateLink(link) { it.copy(lastError = e.message) }
-            return true
+            throw e
         } catch (e: Exception) {
             updateLink(link) { it.copy(lastError = e.message ?: "Sync failed.") }
         }
@@ -241,7 +253,7 @@ class TrackerRepository internal constructor(
      * Pushes the audiobook position as time listened on the tracker's audiobook edition, as a read
      * of its own so it never overwrites the ebook's progress. A book whose tracker entry has no
      * audiobook edition isn't pushed (and is looked up again after [retryMissAfterMs]). Returns true
-     * if it should be retried later.
+     * if it should be retried later; throws when rate limited.
      */
     private suspend fun pushListening(
         tracker: Tracker,
@@ -286,8 +298,7 @@ class TrackerRepository internal constructor(
         } catch (e: TrackerException.Network) {
             return true
         } catch (e: TrackerException.RateLimited) {
-            updateLink(link) { it.copy(lastError = e.message) }
-            return true
+            throw e
         } catch (e: Exception) {
             updateLink(link) { it.copy(lastError = e.message ?: "Sync failed.") }
         }
@@ -333,7 +344,7 @@ class TrackerRepository internal constructor(
             } catch (e: TrackerException.Network) {
                 retry = true
             } catch (e: TrackerException.RateLimited) {
-                retry = true
+                return true
             } catch (e: Exception) {
                 // Leave it queued (a missing permission can be fixed by reconnecting) and say why.
                 updateLink(link) { it.copy(lastError = "Rating not sent: " + (e.message ?: "failed")) }
