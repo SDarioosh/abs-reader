@@ -75,6 +75,7 @@ class SettingsViewModel @Inject constructor(
     private val progress: com.absreader.sync.ProgressRepository,
     private val audioDownloads: com.absreader.download.AudioDownloads,
     private val listening: com.absreader.audio.ListeningRepository,
+    private val bookmarks: com.absreader.audio.BookmarkRepository,
     private val player: com.absreader.audio.AudioPlayerController,
     val updater: com.absreader.update.AppUpdater,
     val sleepCover: com.absreader.sleep.SleepCover,
@@ -198,10 +199,12 @@ class SettingsViewModel @Inject constructor(
         // Its downloaded audiobooks are about to be deleted. Waits for the last position, so the
         // push below sends it instead of it being saved after the account's data is gone.
         player.stopForAccount(account.id)
-        // Signing out deletes local progress: push page turns and listening that haven't synced yet first.
+        // Signing out deletes local progress and bookmarks: push page turns, listening and bookmarks
+        // that haven't synced yet first.
         kotlinx.coroutines.withTimeoutOrNull(5_000) {
             runCatching { progress.pushDirty() }
             runCatching { listening.pushDirty() }
+            runCatching { bookmarks.pushDirty() }
         }
         accounts.logout(account)
         return accounts.awaitActiveAccount() == null

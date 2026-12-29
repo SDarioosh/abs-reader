@@ -138,3 +138,38 @@ class ShakeDetector(
         }
     }
 }
+
+/**
+ * What the paused player does with a position that another device saved for its book (see
+ * [ListeningRepository.remoteChanges]). Pure, for tests.
+ */
+object RemotePickup {
+    enum class Action {
+        /** Leave the player where it is. */
+        None,
+        /** Move the player there. */
+        Seek,
+        /**
+         * Leave the player, but don't save its position over the other device's when the book is
+         * closed here without being played or moved: the book was finished elsewhere.
+         */
+        KeepRemote,
+    }
+
+    /**
+     * [msSinceLocalChange] is how long ago this device last moved or saved the position, and
+     * [moveSeconds] how far the other device's position is from the player's.
+     */
+    fun decide(finished: Boolean, msSinceLocalChange: Long, moveSeconds: Double): Action = when {
+        finished -> Action.KeepRemote
+        // This device's own syncs come back from the server too; a change made here just now wins.
+        msSinceLocalChange < QUIET_MS -> Action.None
+        moveSeconds < MIN_MOVE_SECONDS -> Action.None
+        else -> Action.Seek
+    }
+
+    /** A position from another device is ignored this long after this device moved or saved its own (ms). */
+    const val QUIET_MS = 5_000L
+    /** A position from another device this close to the one here isn't worth a seek (seconds). */
+    const val MIN_MOVE_SECONDS = 2.0
+}
