@@ -237,6 +237,8 @@ class AudioPlayerController @Inject constructor(
     }
 
     private var loaded: Loaded? = null
+    /** The last release's close and save, which the next load waits for. */
+    private var releaseJob: Job? = null
     private var openJob: Job? = null
     private var ticker: Job? = null
     private val syncMutex = Mutex()
@@ -274,6 +276,8 @@ class AudioPlayerController @Inject constructor(
                 return
             }
             if (_state.value.finished) seekTo(0.0)
+            if (!current.casting && current.player.playbackState == Player.STATE_IDLE) current.player.prepare()
+            ensureService()
             current.player.play()
             return
         }
@@ -294,6 +298,9 @@ class AudioPlayerController @Inject constructor(
         release(closeOnServer = true)
         idle.showError(null)
         _state.value = AudioState(active = true, loading = true, itemId = itemId, speed = _state.value.speed, sleepTimer = carriedSleepTimer())
+        // Let the last book's position reach the server (and the local copy) before asking where
+        // to start: reopening it right after Stop or an error would otherwise start up to a sync early.
+        releaseJob?.let { job -> withTimeoutOrNull(RELEASE_WAIT_MS) { job.join() } }
         val (account, client) = accounts.activeClient() ?: return fail(itemId, "Sign in to listen.")
         val okHttp = accounts.okHttp(account).newBuilder().addInterceptor(AbsBearerInterceptor(client)).build()
         val download = downloads.playable(account.id, itemId)
@@ -324,8 +331,32 @@ class AudioPlayerController @Inject constructor(
             } catch (e: Exception) {
                 return fail(itemId, e.message ?: "Couldn't start the audiobook.")
             }
-            if (session.audioTracks.isEmpty()) return fail(itemId, "This item has no audio files.")
             session
+        }
+        // Until the player takes the session over, close it on the server if loading stops here
+        // (another book opened, Stop, an error), or it stays open there, transcoding for no one.
+        var handedOver = false
+        try {
+            handedOver = startPlayer(itemId, account, client, okHttp, cover, serverSession, download, playWhenReady)
+        } finally {
+            if (!handedOver && serverSession != null) background.launch { runCatching { client.closeSession(serverSession.id, null) } }
+        }
+    }
+
+    /** Returns true once [loaded] owns [serverSession]. */
+    private suspend fun startPlayer(
+        itemId: String,
+        account: AccountEntity,
+        client: AbsClient,
+        okHttp: OkHttpClient,
+        cover: kotlinx.coroutines.Deferred<ByteArray?>,
+        serverSession: AbsPlaybackSession?,
+        download: com.absreader.download.LocalAudiobook?,
+        playWhenReady: Boolean,
+    ): Boolean {
+        if (download == null && serverSession!!.audioTracks.isEmpty()) {
+            fail(itemId, "This item has no audio files.")
+            return false
         }
         val title = serverSession?.displayTitle ?: download?.title
         val author = serverSession?.displayAuthor ?: download?.author
@@ -349,9 +380,16 @@ class AudioPlayerController @Inject constructor(
         }
         // A position saved here and not yet sent (listened offline) is newer than the server's.
         val saved = listening.get(account.id, itemId)
+        // The server restarts a finished item from 0, but its one finished flag may be the ebook's:
+        // then ask for the record, whose listening position still counts.
+        val remoteProgress = if (serverSession != null && ListeningMerge.mayHaveRestarted(serverSession.currentTime, saved)) {
+            runCatching { client.progress(itemId) }.getOrNull()
+        } else {
+            null
+        }
         val start = when {
             saved != null && saved.dirty && !saved.isFinished -> saved.currentTime
-            serverSession != null -> serverSession.currentTime
+            serverSession != null -> ListeningMerge.resumeAt(serverSession.currentTime, remoteProgress, saved)
             saved != null && !saved.isFinished -> saved.currentTime
             else -> 0.0
         }
@@ -409,9 +447,9 @@ class AudioPlayerController @Inject constructor(
                 error = castError,
             )
         }
-        // Started from a widget with the app in the background, Android may refuse; the session
-        // service then starts with the notification once playback starts.
-        runCatching { app.startService(Intent(app, AudioPlaybackService::class.java)) }
+        // Started from a widget with the app in the background, Android may refuse; playback goes on
+        // (the widget shows it and can pause it), and the next play from the app starts the service.
+        ensureService()
         if (playWhenReady && castError == null) onPlaybackStarted(current)
         lastTickAt = System.currentTimeMillis()
         ticker = main.launch {
@@ -430,6 +468,18 @@ class AudioPlayerController @Inject constructor(
                 trackers.autoMatch(account.id, itemId)
             }
         }
+        return true
+    }
+
+    /**
+     * Starts [AudioPlaybackService], which shows the notification. Android 8+ refuses to start a
+     * service while the app is in the background; returns false then.
+     */
+    private fun ensureService(): Boolean = try {
+        app.startService(Intent(app, AudioPlaybackService::class.java))
+        true
+    } catch (_: IllegalStateException) {
+        false
     }
 
     private fun fail(itemId: String, message: String) {
@@ -448,6 +498,10 @@ class AudioPlayerController @Inject constructor(
             recast(current, if (_state.value.finished) 0.0 else position(), play = true)
         } else {
             if (player.playbackState == Player.STATE_ENDED) seekTo(0.0)
+            // After a playback error the player is idle until prepared again: pressing play retries.
+            if (!current.casting && player.playbackState == Player.STATE_IDLE) player.prepare()
+            _state.update { it.copy(error = null) }
+            ensureService()
             player.play()
         }
     }
@@ -734,6 +788,7 @@ class AudioPlayerController @Inject constructor(
             if (isPlaying) {
                 current.playingSince = now
                 current.lastSyncAt = now
+                _state.update { it.copy(error = null) }
             } else {
                 current.playingSince?.let { current.unsyncedListenedMs += now - it }
                 current.playingSince = null
@@ -776,8 +831,11 @@ class AudioPlayerController @Inject constructor(
      * progress update so the server marks it finished.
      */
     private suspend fun sync(current: Loaded, finished: Boolean) = syncMutex.withLock {
+        // Waited behind another sync while this book was closed: the release saves its last position,
+        // and the player (or the next book's) mustn't be read for it.
+        if (loaded !== current) return@withLock
         current.lastLocalChangeAt = SystemClock.elapsedRealtime()
-        val pos = if (finished) current.timeline.duration else position()
+        val pos = if (finished) current.timeline.duration else positionOf(current)
         val duration = current.timeline.duration
         val now = SystemClock.elapsedRealtime()
         val listenedMs = current.unsyncedListenedMs + (current.playingSince?.let { now - it } ?: 0L)
@@ -788,7 +846,8 @@ class AudioPlayerController @Inject constructor(
         if (session != null && current.sessionOpen && !finished) {
             try {
                 current.client.syncSession(session.id, AbsSessionSync(pos, listenedMs / 1000.0, duration))
-                current.unsyncedListenedMs = 0
+                // Time listened while the request was out is kept for the next sync.
+                current.unsyncedListenedMs = (current.unsyncedListenedMs - listenedMs).coerceAtLeast(0)
                 onServer = true
             } catch (e: CancellationException) {
                 throw e
@@ -802,7 +861,7 @@ class AudioPlayerController @Inject constructor(
     }
 
     /** Releases the player. With [closeOnServer], the session is closed with the final position. */
-    private suspend fun release(closeOnServer: Boolean) {
+    private fun release(closeOnServer: Boolean) {
         val current = loaded ?: return
         loaded = null
         ticker?.cancel()
@@ -812,8 +871,7 @@ class AudioPlayerController @Inject constructor(
         listening.setPlaying(current.account.id, null)
         val pos = positionOf(current)
         val finished = current.player.playbackState == Player.STATE_ENDED || current.casting && _state.value.finished
-        val now = SystemClock.elapsedRealtime()
-        val listenedMs = current.unsyncedListenedMs + (current.playingSince?.let { now - it } ?: 0L)
+        val playingMs = current.playingSince?.let { SystemClock.elapsedRealtime() - it } ?: 0L
         // The session lets go of the player before it's released.
         showOnSession(null)
         if (current.casting) {
@@ -824,16 +882,21 @@ class AudioPlayerController @Inject constructor(
         }
         current.localPlayer.release()
         // Finish on the application scope: closing the player screen mustn't lose the last position.
-        background.launch {
-            var onServer = false
-            val session = current.serverSession
-            if (closeOnServer && session != null && current.sessionOpen) {
-                onServer = runCatching {
-                    current.client.closeSession(session.id, AbsSessionSync(pos, listenedMs / 1000.0, current.timeline.duration))
-                }.isSuccess && !finished
-            }
-            listening.save(current.account.id, current.itemId, if (finished) current.timeline.duration else pos, current.timeline.duration, finished, onServer)
+        // After any sync still out, so its older position can't land after this one.
+        releaseJob = background.launch {
+            syncMutex.withLock { closeAndSave(current, closeOnServer, pos, finished, current.unsyncedListenedMs + playingMs) }
         }
+    }
+
+    private suspend fun closeAndSave(current: Loaded, closeOnServer: Boolean, pos: Double, finished: Boolean, listenedMs: Long) {
+        var onServer = false
+        val session = current.serverSession
+        if (closeOnServer && session != null && current.sessionOpen) {
+            onServer = runCatching {
+                current.client.closeSession(session.id, AbsSessionSync(pos, listenedMs / 1000.0, current.timeline.duration))
+            }.isSuccess && !finished
+        }
+        listening.save(current.account.id, current.itemId, if (finished) current.timeline.duration else pos, current.timeline.duration, finished, onServer)
     }
 
     // Casting. The book plays on one player at a time: the phone's [Loaded.localPlayer], or the Cast
@@ -1176,6 +1239,8 @@ class AudioPlayerController @Inject constructor(
         /** How long a downloaded book waits for the server's session before playing without one. */
         private const val LOCAL_SESSION_TIMEOUT_MS = 4_000L
         private const val MAX_COVER_BYTES = 2 * 1024 * 1024
+        /** How long opening a book waits for the previous one's last save. */
+        private const val RELEASE_WAIT_MS = 5_000L
         /** How long a receiver may take to start a book before the phone takes it back (ms). */
         private const val CAST_LOAD_TIMEOUT_MS = 30_000L
         /** A seek made while the receiver loaded is applied when it's further than this from the start (seconds). */

@@ -100,6 +100,7 @@ class ProgressRepositoryTest {
         )
         repo = ProgressRepository(
             db.progressDao(), db.accountDao(), accounts, ProgressSyncScheduler(context), TrackerSyncScheduler(context), ServerClock(context),
+            listening = db.listeningDao(),
         )
         listening = com.absreader.audio.ListeningRepository(
             db.listeningDao(), db.accountDao(), accounts, ProgressSyncScheduler(context), TrackerSyncScheduler(context), ServerClock(context),
@@ -161,6 +162,36 @@ class ProgressRepositoryTest {
         val l = db.listeningDao().get(a, "both")!!
         assertFalse(l.isFinished)
         assertEquals(600.0, l.currentTime, 0.0)
+    }
+
+    @Test fun `an audiobook listened to the end doesn't finish the ebook being read`() = runTest {
+        val a = account("one.test")
+        db.progressDao().upsert(row(a, "same", 0.3, remoteAt = 1_000))
+        db.progressDao().upsert(row(a, "moved", 0.3, remoteAt = 1_000))
+        val finished = AbsMediaProgress(
+            libraryItemId = "same", isFinished = true, ebookProgress = 0.3, ebookLocation = "epubcfi(/6/4!/4)",
+            currentTime = 36_000.0, duration = 36_000.0, lastUpdate = 9_000,
+        )
+        assertFalse(repo.applyRemote(a, finished))
+        assertFalse(db.progressDao().get(a, "same")!!.isFinished)
+        // Read further on another device as well: that position is taken, the finish isn't.
+        assertTrue(repo.applyRemote(a, finished.copy(libraryItemId = "moved", ebookProgress = 0.5, ebookLocation = "epubcfi(/6/8!/4)")))
+        val moved = db.progressDao().get(a, "moved")!!
+        assertEquals(0.5, moved.progress, 0.0)
+        assertFalse(moved.isFinished)
+    }
+
+    @Test fun `reading an ebook doesn't clear the finish of its audiobook`() = runTest {
+        val a = account("one.test")
+        db.listeningDao().upsert(com.absreader.data.db.ListeningEntity(a, "listened", 36_000.0, 36_000.0, true, 1_000, 1_000, false))
+        db.progressDao().upsert(row(a, "listened", 0.4, dirty = true))
+        db.progressDao().upsert(row(a, "ebook", 0.4, dirty = true))
+        repo.pushDirty()
+        val bodies = requests.filter { it.startsWith("PATCH") }.zip(patchBodies).associate { (request, body) ->
+            request.substringAfterLast('/') to json.parseToJsonElement(body) as kotlinx.serialization.json.JsonObject
+        }
+        assertFalse("isFinished" in bodies.getValue("listened"))
+        assertEquals("false", bodies.getValue("ebook")["isFinished"].toString())
     }
 
     @Test fun `a listening position saved offline is pushed and never clears a finish`() = runTest {
