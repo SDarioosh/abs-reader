@@ -677,13 +677,16 @@ class AudioPlayerController @Inject constructor(
 
     /** Stops playback, saves the position and closes the session on the server. */
     fun stop() {
-        main.launch {
-            openJob?.cancel()
-            release(closeOnServer = true)
-            idle.showError(null)
-            _state.value = AudioState(speed = _state.value.speed)
-            app.stopService(Intent(app, AudioPlaybackService::class.java))
-        }
+        main.launch { stopNow() }
+    }
+
+    /** [stop]'s work, on the main thread. */
+    private fun stopNow() {
+        openJob?.cancel()
+        release(closeOnServer = true)
+        idle.showError(null)
+        _state.value = AudioState(speed = _state.value.speed)
+        app.stopService(Intent(app, AudioPlaybackService::class.java))
     }
 
     /** Stops playback when the download being played was removed. */
@@ -692,9 +695,17 @@ class AudioPlayerController @Inject constructor(
         if (current.itemId == itemId && current.local) stop()
     }
 
-    /** Stops playback of an account that is signing out. */
-    fun stopIfAccount(accountId: String) {
-        if (loaded?.account?.id == accountId) stop()
+    /**
+     * Stops playback of an account that is signing out (or a book of it still loading), and waits
+     * a few seconds at most for its last position to be saved, so it's pushed before the account's
+     * data is deleted rather than saved after it.
+     */
+    suspend fun stopForAccount(accountId: String) {
+        val stopped = withContext(Dispatchers.Main.immediate) {
+            val loading = loaded == null && openJob?.isActive == true && accounts.activeAccount.value?.id == accountId
+            (loaded?.account?.id == accountId || loading).also { if (it) stopNow() }
+        }
+        if (stopped) releaseJob?.let { job -> withTimeoutOrNull(RELEASE_WAIT_MS) { job.join() } }
     }
 
     private fun position(): Double {

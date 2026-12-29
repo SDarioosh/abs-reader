@@ -24,9 +24,12 @@ import com.absreader.sync.abs.AbsException
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
@@ -181,8 +184,17 @@ class AudioDownloadWorker @AssistedInject constructor(
         }
         val request = Request.Builder().url(url).apply { if (have > 0) header("Range", "bytes=$have-") }.build()
         val call = okHttp.newCall(request)
-        // Cancelling the work (or the user pressing Cancel) stops at the next block of bytes.
-        run {
+        // Cancelling the work (Pause, Cancel, the network rule no longer met) also ends a read
+        // stuck waiting on the network, which would otherwise keep writing this file next to the
+        // download that replaces it.
+        val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                call.cancel()
+            }
+        }
+        try {
             val response = try {
                 call.execute()
             } catch (e: IOException) {
@@ -192,13 +204,7 @@ class AudioDownloadWorker @AssistedInject constructor(
             response.use {
                 when {
                     response.code == 403 -> throw Permanent("Your account isn't allowed to download from this server.")
-                    response.code == 404 -> {
-                        // The server's files changed: plan again from the item on the next try, and
-                        // drop partial files, which may belong to files that are gone.
-                        dao.deleteFiles(currentAccount(), currentItem())
-                        dest.parentFile?.listFiles()?.filter { it.name.endsWith(PART) }?.forEach { it.delete() }
-                        throw Permanent("The server no longer has this file. Download the book again.")
-                    }
+                    response.code == 404 -> filesChanged(dest, "The server no longer has this file. Download the book again.")
                     response.code == 416 -> {
                         // The range is past the end: start this file over next time.
                         part.delete()
@@ -209,6 +215,12 @@ class AudioDownloadWorker @AssistedInject constructor(
                 }
                 val append = response.code == 206 && have > 0
                 val bodyLength = response.body.contentLength()
+                // Replaced on the server with another size (e.g. its metadata rewritten): what was
+                // saved, and the sizes planned, belong to the old file.
+                val serverSize = AudioDownloadRules.responseSize(response.code, response.header("Content-Range"), bodyLength)
+                if (AudioDownloadRules.sizeChanged(expectedSize, serverSize)) {
+                    filesChanged(dest, "The audiobook's files changed on the server. Download it again.")
+                }
                 val total = when {
                     expectedSize > 0 -> expectedSize
                     bodyLength >= 0 -> bodyLength + (if (append) have else 0L)
@@ -241,13 +253,30 @@ class AudioDownloadWorker @AssistedInject constructor(
                         onProgress(written, total)
                     }
                 }
+                if (expectedSize > 0 && written > expectedSize) {
+                    // Longer than the file: written twice over. Start it again.
+                    part.delete()
+                    throw AbsException.Network(IOException("The download has to start over."))
+                }
                 if (expectedSize > 0 && written < expectedSize) {
                     throw AbsException.Network(IOException("The connection closed before the file finished."))
                 }
             }
-            if (dest.exists()) dest.delete()
-            if (!part.renameTo(dest)) throw AbsException.Storage(IOException("Couldn't save the downloaded file."))
+        } finally {
+            watcher.cancel()
         }
+        if (dest.exists()) dest.delete()
+        if (!part.renameTo(dest)) throw AbsException.Storage(IOException("Couldn't save the downloaded file."))
+    }
+
+    /**
+     * The server's files changed: plan again from the item on the next try, and drop partial
+     * files, which may belong to files that are gone.
+     */
+    private suspend fun filesChanged(dest: File, message: String): Nothing {
+        dao.deleteFiles(currentAccount(), currentItem())
+        dest.parentFile?.listFiles()?.filter { it.name.endsWith(PART) }?.forEach { it.delete() }
+        throw Permanent(message)
     }
 
     private fun currentAccount(): String = inputData.getString(KEY_ACCOUNT).orEmpty()
