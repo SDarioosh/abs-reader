@@ -502,7 +502,7 @@ fun BookDetailScreen(
         when {
             state.loading && state.cached == null -> LoadingState(Modifier.padding(padding))
             state.error != null -> MessageState(state.error!!, Modifier.padding(padding))
-            else -> DetailContent(state, viewModel, openFiltered, Modifier.padding(padding))
+            else -> DetailContent(state, viewModel, openFiltered, { onListen(itemId) }, Modifier.padding(padding))
         }
     }
 }
@@ -512,6 +512,7 @@ private fun DetailContent(
     state: BookDetailState,
     viewModel: BookDetailViewModel,
     openFiltered: (kind: String, id: String, title: String, libraryId: String?) -> Unit,
+    onListen: () -> Unit,
     modifier: Modifier,
 ) {
     val metadata = state.item?.media?.metadata
@@ -559,7 +560,7 @@ private fun DetailContent(
             val listening by viewModel.listening.collectAsStateWithLifecycle()
             ListenButton(listening) {
                 viewModel.listen()
-                onListen(itemId)
+                onListen()
             }
         }
         if (!state.supported) {
