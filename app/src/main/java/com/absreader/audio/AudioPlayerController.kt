@@ -402,6 +402,11 @@ class AudioPlayerController @Inject constructor(
             else -> 0.0
         }
         val artwork = cover.await()
+        // With a Cast session up, the book starts on the receiver. Its token is read before the player
+        // is built: nothing may suspend between building the player and handing it to [loaded], or a
+        // load cancelled there (another book opened, Stop) would leak the player.
+        val castError = castBlocker(serverSession)
+        val castToken = if (cast.remotePlayer() != null && castError == null) castToken(client) else null
 
         val player = buildPlayer(okHttp, local = download != null)
         val metadata = MediaMetadata.Builder()
@@ -424,16 +429,15 @@ class AudioPlayerController @Inject constructor(
         player.setPlaybackSpeed(_state.value.speed)
 
         val current = Loaded(account, client, itemId, serverSession, timeline, player, local = download != null, title = title, author = author)
-        // With a Cast session up, the book starts on the receiver and the phone's player waits, unprepared.
-        val castError = if (cast.remotePlayer() != null) castBlocker(current) else null
-        val castToken = if (cast.remotePlayer() != null && castError == null) castToken(current) else null
-        // Looked up again: the session may have ended while the token was read.
+        // Looked up again: the session may have ended while the token was read. While casting, the
+        // phone's player waits, unprepared.
         val remote = cast.remotePlayer()
+        // Connected to a Cast device that can't play this book: don't start on the phone's speaker instead.
+        val blocked = if (remote != null) castError else null
         val toCast = remote != null && castError == null
         if (!toCast) {
             player.prepare()
-            // Connected to a Cast device that can't play this book: don't start on the phone's speaker instead.
-            player.playWhenReady = playWhenReady && castError == null
+            player.playWhenReady = playWhenReady && blocked == null
         }
         loaded = current
         current.lastLocalChangeAt = SystemClock.elapsedRealtime()
@@ -452,13 +456,13 @@ class AudioPlayerController @Inject constructor(
                 chapters = timeline.chapters,
                 chapterIndex = timeline.chapterIndexAt(start),
                 castDevice = if (current.casting) cast.device.value else null,
-                error = castError,
+                error = blocked,
             )
         }
         // Started from a widget with the app in the background, Android may refuse; playback goes on
         // (the widget shows it and can pause it), and the next play from the app starts the service.
         ensureService()
-        if (playWhenReady && castError == null) onPlaybackStarted(current)
+        if (playWhenReady && blocked == null) onPlaybackStarted(current)
         lastTickAt = System.currentTimeMillis()
         ticker = main.launch {
             while (isActive) {
@@ -951,8 +955,7 @@ class AudioPlayerController @Inject constructor(
     }
 
     /** Why [current] can't play on a receiver, or null when it can. */
-    private fun castBlocker(current: Loaded): String? {
-        val session = current.serverSession
+    private fun castBlocker(session: AbsPlaybackSession?): String? {
         return when {
             session == null -> "Can't cast this book now: the server didn't open a playback session. Check the connection and try again."
             session.audioTracks.isEmpty() -> "Can't cast this book: the server sent no audio files for it."
@@ -961,8 +964,8 @@ class AudioPlayerController @Inject constructor(
     }
 
     /** The token for receiver addresses that need one, see [CastUrls]. */
-    private suspend fun castToken(current: Loaded): String? = try {
-        current.client.accessToken()
+    private suspend fun castToken(client: AbsClient): String? = try {
+        client.accessToken()
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
@@ -971,7 +974,7 @@ class AudioPlayerController @Inject constructor(
 
     /** A Cast session started while [current] was loaded: move it to the receiver where it is. */
     private fun startCasting(current: Loaded) {
-        castBlocker(current)?.let { message ->
+        castBlocker(current.serverSession)?.let { message ->
             _state.update { it.copy(error = message) }
             // Leave the phone's speaker quiet while the user expects the TV.
             current.player.pause()
@@ -979,7 +982,7 @@ class AudioPlayerController @Inject constructor(
         }
         // After the Cast player's own session callback has finished bringing its state up to date.
         main.launch(Dispatchers.Main) {
-            val token = castToken(current)
+            val token = castToken(current.client)
             if (loaded !== current || current.casting) return@launch
             val remote = cast.remotePlayer() ?: return@launch
             // A session that resumed (after a network blip) may still be playing this book: carry on with it.
@@ -1045,7 +1048,7 @@ class AudioPlayerController @Inject constructor(
     private fun recast(current: Loaded, position: Double, play: Boolean) {
         val remote = current.player
         main.launch {
-            val token = castToken(current)
+            val token = castToken(current.client)
             if (loaded !== current || !current.casting || current.player !== remote) return@launch
             castTo(current, remote, position, play, token)
             if (play) onPlaybackStarted(current)
@@ -1067,14 +1070,15 @@ class AudioPlayerController @Inject constructor(
     /** The book's files as the receiver plays them: addresses with their own access, and what the TV shows. */
     private fun castItems(current: Loaded, session: AbsPlaybackSession, tracks: List<com.absreader.sync.abs.AbsAudioTrack>, token: String?): List<MediaItem> {
         val version = current.account.serverVersion
-        val cover = Uri.parse(CastUrls.cover(current.client.coverUrl(current.itemId, width = CAST_COVER_WIDTH), version, token))
+        // Never with the token: the session shows this artwork address to other apps.
+        val cover = CastUrls.cover(current.client.coverUrl(current.itemId, width = CAST_COVER_WIDTH), version)?.let(Uri::parse)
         val metadata = MediaMetadata.Builder()
             .setTitle(current.title)
             .setArtist(current.author)
             .setAlbumTitle(current.title)
             // The Default Media Receiver shows a music track's title, artist and cover; it has no audiobook layout.
             .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
-            .setArtworkUri(cover)
+            .apply { if (cover != null) setArtworkUri(cover) }
             .build()
         return tracks.mapIndexed { index, track ->
             MediaItem.Builder()

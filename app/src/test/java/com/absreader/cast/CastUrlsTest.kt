@@ -3,6 +3,7 @@ package com.absreader.cast
 import com.absreader.sync.abs.AbsAudioTrack
 import com.absreader.sync.abs.AbsFileMetadata
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class CastUrlsTest {
@@ -40,11 +41,16 @@ class CastUrlsTest {
         assertEquals("$base/hls/play_1/output.m3u8", track(t = hls, version = "2.0.0"))
     }
 
-    @Test fun `covers take the token only on servers before 2_17`() {
+    @Test fun `covers never carry the token`() {
+        // The cover is the media session's artwork too, which other apps on the phone can read.
         val cover = "$base/api/items/li_1/cover?width=800"
-        assertEquals(cover, CastUrls.cover(cover, "2.17.0", "tok"))
-        assertEquals("$cover&token=tok", CastUrls.cover(cover, "2.16.2", "tok"))
-        assertEquals("$cover&token=tok", CastUrls.cover(cover, null, "tok"))
+        assertEquals(cover, CastUrls.cover(cover, "2.17.0"))
+        assertEquals(cover, CastUrls.cover(cover, "2.30.1"))
+        // Unknown version: the public address, which an older server just doesn't serve.
+        assertEquals(cover, CastUrls.cover(cover, null))
+        assertEquals(cover, CastUrls.cover(cover, "nightly"))
+        // Before 2.17 the cover needs the token: no cover rather than the token in it.
+        assertNull(CastUrls.cover(cover, "2.16.2"))
     }
 
     @Test fun `content types come from the server or the file name`() {

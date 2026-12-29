@@ -42,9 +42,16 @@ object CastUrls {
         return withToken(base + track.contentUrl, token)
     }
 
-    /** The cover for the receiver's screen: public since server 2.17.0, before that it needs the token. */
-    fun cover(coverUrl: String, serverVersion: String?, token: String?): String =
-        if (atLeast(serverVersion, PUBLIC_COVERS)) coverUrl else withToken(coverUrl, token)
+    /**
+     * The cover for the receiver's screen, public since server 2.17.0; null on older servers, which
+     * would need the token. The cover's address is also the media session's artwork, which other
+     * apps on the phone can read (media controls, notification listeners), so it never carries the
+     * token. A server of unknown version gets the public address: an older one just shows no cover.
+     */
+    fun cover(coverUrl: String, serverVersion: String?): String? {
+        val version = serverVersion?.let(Version::parse) ?: return coverUrl
+        return coverUrl.takeIf { version >= PUBLIC_COVERS }
+    }
 
     /** [url] with `token=` added to its query; unchanged without a token. */
     fun withToken(url: String, token: String?): String {
