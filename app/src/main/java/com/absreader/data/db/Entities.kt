@@ -1,5 +1,6 @@
 package com.absreader.data.db
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 
@@ -144,4 +145,117 @@ data class TrackerLinkEntity(
     /** The review; empty clears it; null leaves it as it is. */
     val pendingReview: String? = null,
     @androidx.room.ColumnInfo(defaultValue = "0") val pendingReviewSpoilers: Boolean = false,
+    /** The tracker's audiobook edition, which listening progress is reported against. */
+    val audioEditionId: String? = null,
+    /** That edition's length in seconds. */
+    val audioSeconds: Int? = null,
+    /** When the audiobook edition was last looked up, so a book without one isn't looked up on every sync. */
+    val audioLookupAt: Long? = null,
+    /**
+     * Listening is synced as a read of its own, apart from reading ([readId], [lastPushedProgress]),
+     * so the ebook and audiobook positions never overwrite each other.
+     */
+    val audioReadId: String? = null,
+    val audioLastPushedProgress: Double? = null,
+    val audioLastPushedStatus: String? = null,
 )
+
+/** Where the user is in an audiobook, kept apart from the ebook position because ABS keeps both. */
+@Entity(tableName = "listening", primaryKeys = ["accountId", "itemId"])
+data class ListeningEntity(
+    val accountId: String,
+    val itemId: String,
+    /** Seconds over the whole book. */
+    val currentTime: Double,
+    /** The book's length in seconds. */
+    val duration: Double,
+    val isFinished: Boolean,
+    /** When this device last changed the position (epoch ms). */
+    val localUpdatedAt: Long,
+    /** `lastUpdate` of the server copy we last saw, or when this device last saved it there (epoch ms). */
+    val remoteUpdatedAt: Long,
+    /** True while a local change hasn't reached the server. */
+    val dirty: Boolean,
+    /**
+     * The listening position the server last had, as far as we know. Its record also changes when
+     * the ebook is read, so this tells whether someone listened elsewhere. Null when unknown.
+     */
+    val serverTime: Double? = null,
+    /** Hidden from "Continue listening" on the server. Listening again clears it. */
+    @ColumnInfo(defaultValue = "0") val hidden: Boolean = false,
+) {
+    /** 0..1 over the whole book. */
+    val progress: Double get() = if (isFinished) 1.0 else if (duration > 0) (currentTime / duration).coerceIn(0.0, 1.0) else 0.0
+}
+
+/**
+ * An audiobook downloaded (or being downloaded) for offline listening. Holds what the player needs
+ * without the server: the length and the chapters; the files are in [AudioFileEntity].
+ */
+@Entity(tableName = "audio_downloads", primaryKeys = ["accountId", "itemId"])
+data class AudioDownloadEntity(
+    val accountId: String,
+    val itemId: String,
+    val title: String,
+    val author: String?,
+    /** The book's length in seconds; 0 until the worker has read the item. */
+    val duration: Double,
+    /** The chapters as JSON (`[{"start":0.0,"end":61.5,"title":"…"}]`). */
+    val chaptersJson: String,
+    /** Absolute path of the folder holding the files. */
+    val directory: String,
+    /** Sum of the files' sizes, in bytes. */
+    val totalBytes: Long,
+    val createdAt: Long,
+    /** When the last file finished; null while the download is incomplete. */
+    val completedAt: Long? = null,
+)
+
+/** One audio file of a downloaded audiobook, in playing order. */
+@Entity(
+    tableName = "audio_files",
+    primaryKeys = ["accountId", "itemId", "ino"],
+    indices = [Index("accountId", "itemId")],
+)
+data class AudioFileEntity(
+    val accountId: String,
+    val itemId: String,
+    /** The file's id on the server. */
+    val ino: String,
+    /** Place in the book, from 0. */
+    val position: Int,
+    /** Where the file starts in the book, in seconds. */
+    val startOffset: Double,
+    val duration: Double,
+    val mimeType: String?,
+    /** Size on the server in bytes; 0 when it didn't say. */
+    val size: Long,
+    /** Name of the file in the download folder. */
+    val fileName: String,
+    /** True once the whole file is on the device. */
+    val done: Boolean,
+)
+
+/**
+ * An audiobook bookmark. Audiobookshelf keeps bookmarks on the user and tells them apart by item and
+ * time, so [time] is part of the key. [pending] is a change made here that hasn't reached the
+ * server: [BookmarkEntity.CREATE], [BookmarkEntity.RENAME] or [BookmarkEntity.DELETE]; null once
+ * it's in step with the server.
+ */
+@Entity(tableName = "bookmarks", primaryKeys = ["accountId", "itemId", "time"])
+data class BookmarkEntity(
+    val accountId: String,
+    val itemId: String,
+    /** Seconds into the book. */
+    val time: Double,
+    val title: String,
+    /** Epoch ms. */
+    val createdAt: Long,
+    val pending: String? = null,
+) {
+    companion object {
+        const val CREATE = "create"
+        const val RENAME = "rename"
+        const val DELETE = "delete"
+    }
+}

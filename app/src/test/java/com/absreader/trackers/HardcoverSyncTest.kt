@@ -8,6 +8,8 @@ import androidx.work.WorkManager
 import com.absreader.annotations.AnnotationRepository
 import com.absreader.data.db.AnnotationType
 import com.absreader.data.db.AppDatabase
+import com.absreader.data.db.BookEntity
+import com.absreader.data.db.ListeningEntity
 import com.absreader.data.db.ProgressEntity
 import com.absreader.data.db.TrackerLinkEntity
 import com.absreader.data.secure.TokenCipher
@@ -89,7 +91,7 @@ class HardcoverSyncTest {
         val scheduler = TrackerSyncScheduler(context)
         repo = TrackerRepository(
             listOf(tracker), db.trackerLinkDao(), db.bookDao(), db.progressDao(), credentials, scheduler,
-            service, db.annotationDao(), journalSpacingMs = 0,
+            service, db.annotationDao(), journalSpacingMs = 0, listening = db.listeningDao(),
         )
         annotations = AnnotationRepository(db.annotationDao(), credentials, scheduler)
     }
@@ -190,6 +192,125 @@ class HardcoverSyncTest {
         assertEquals(java.time.LocalDate.now().toString(), call["o"]!!.jsonObject["finished_at"]!!.jsonPrimitive.content)
     }
 
+    // --- audiobooks ------------------------------------------------------------------------
+
+    private val ebookRead = """{"id":9,"progress_pages":300,"started_at":"2026-11-02","edition":{"id":200,"pages":600,"reading_format_id":4}}"""
+
+    @Test fun `listening starts a read of its own on the audiobook edition, in seconds`() = runTest {
+        connect()
+        answers += "user_books(where" to """{"data":{"user_books":[{"id":5,"status_id":2,"user_book_reads":[$ebookRead]}]}}"""
+        answers += "mutation StartListening" to """{"data":{"insert_user_book_read":{"id":21,"error":null}}}"""
+        val result = tracker.push(
+            TrackerBook("100", "Dune", pages = 600, editionId = "200"), ReadingStatus.Reading, 0.5, PushResult(),
+            AudioEdition("300", 36_000),
+        )
+        val call = calls("mutation StartListening").single().second
+        assertEquals("5", call["ub"]!!.jsonPrimitive.content)
+        val o = call["o"]!!.jsonObject
+        assertEquals("18000", o["progress_seconds"]!!.jsonPrimitive.content)
+        assertEquals("300", o["edition_id"]!!.jsonPrimitive.content)
+        assertNull(o["progress_pages"])
+        // The ebook's read is left as it was.
+        assertTrue(calls("update_user_book_read(").none { it.second["id"]?.jsonPrimitive?.content == "9" })
+        assertEquals("21", result.readId)
+    }
+
+    @Test fun `listening updates the open audiobook read and keeps its start date`() = runTest {
+        connect()
+        val audioRead = """{"id":11,"progress_pages":null,"started_at":"2026-12-01","edition":{"id":300,"pages":null,"reading_format_id":2}}"""
+        answers += "user_books(where" to """{"data":{"user_books":[{"id":5,"status_id":2,"user_book_reads":[$ebookRead,$audioRead]}]}}"""
+        answers += "mutation Listened" to """{"data":{"update_user_book_read":{"id":11,"error":null}}}"""
+        tracker.push(TrackerBook("100", "Dune", pages = 600), ReadingStatus.Reading, 0.25, PushResult(), AudioEdition("300", 36_000))
+        val call = calls("mutation Listened").single().second
+        assertEquals("11", call["id"]!!.jsonPrimitive.content)
+        val o = call["o"]!!.jsonObject
+        assertEquals("9000", o["progress_seconds"]!!.jsonPrimitive.content)
+        assertEquals("2026-12-01", o["started_at"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun `reading still updates the ebook read when an audiobook read is open`() = runTest {
+        connect()
+        val audioRead = """{"id":11,"started_at":"2026-12-01","edition":{"id":300,"reading_format_id":2}}"""
+        // Newest first: the audiobook read comes before the ebook's.
+        answers += "user_books(where" to """{"data":{"user_books":[{"id":5,"status_id":2,"user_book_reads":[$audioRead,$ebookRead]}]}}"""
+        answers += "update_user_book_read(" to """{"data":{"update_user_book_read":{"id":9,"error":null}}}"""
+        tracker.push(TrackerBook("100", "Dune", pages = 600, editionId = "200"), ReadingStatus.Reading, 0.6, PushResult())
+        val call = calls("update_user_book_read(").single().second
+        assertEquals("9", call["id"]!!.jsonPrimitive.content)
+        assertEquals("360", call["o"]!!.jsonObject["progress_pages"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun `finishing the audiobook closes its read at the full length`() = runTest {
+        connect()
+        val audioRead = """{"id":11,"started_at":"2026-12-01","edition":{"id":300,"reading_format_id":2}}"""
+        answers += "user_books(where" to """{"data":{"user_books":[{"id":5,"status_id":2,"user_book_reads":[$ebookRead,$audioRead]}]}}"""
+        answers += "update_user_book(" to """{"data":{"update_user_book":{"id":5,"error":null}}}"""
+        answers += "mutation FinishRead" to """{"data":{"update_user_book_read":{"id":11,"error":null}}}"""
+        tracker.push(TrackerBook("100", "Dune", pages = 600), ReadingStatus.Read, 1.0, PushResult(), AudioEdition("300", 36_000))
+        val call = calls("mutation FinishRead").single().second
+        assertEquals("11", call["id"]!!.jsonPrimitive.content)
+        val o = call["o"]!!.jsonObject
+        assertEquals("36000", o["progress_seconds"]!!.jsonPrimitive.content)
+        assertEquals("300", o["edition_id"]!!.jsonPrimitive.content)
+        assertNull(o["progress_pages"])
+    }
+
+    @Test fun `the audiobook edition with the item's ASIN is preferred`() {
+        val book = json.parseToJsonElement(
+            """{"default_audio_edition":{"id":300,"audio_seconds":36000,"asin":"B000AAA"},
+               "audio_editions":[{"id":300,"audio_seconds":36000,"asin":"B000AAA"},{"id":301,"audio_seconds":40000,"asin":"B000BBB"},
+               {"id":302,"audio_seconds":null,"asin":"B000CCC"}]}""",
+        ).jsonObject
+        assertEquals(AudioEdition("301", 40_000), com.absreader.trackers.hardcover.HardcoverParsing.audioEdition(book, "b000bbb"))
+        assertEquals(AudioEdition("300", 36_000), com.absreader.trackers.hardcover.HardcoverParsing.audioEdition(book, null))
+        // An edition without a length can't take progress in seconds.
+        assertEquals(AudioEdition("300", 36_000), com.absreader.trackers.hardcover.HardcoverParsing.audioEdition(book, "B000CCC"))
+    }
+
+    @Test fun `a sync pushes listening on the audiobook edition and reading on its own`() = runTest {
+        connect()
+        linkBook()
+        db.bookDao().upsert(BookEntity("a", "item", "lib", "Dune", "Frank Herbert", null, null, "epub", asin = "B000BBB"))
+        db.listeningDao().upsert(ListeningEntity("a", "item", currentTime = 900.0, duration = 3600.0, isFinished = false, localUpdatedAt = 1, remoteUpdatedAt = 1, dirty = false))
+        answers += "books_by_pk" to """{"data":{"books_by_pk":{"default_audio_edition":{"id":300,"audio_seconds":3600,"asin":"B000AAA"},
+            "audio_editions":[{"id":301,"audio_seconds":3600,"asin":"B000BBB"}]}}}"""
+        answers += "user_books(where" to """{"data":{"user_books":[{"id":5,"status_id":2,"user_book_reads":[$ebookRead]}]}}"""
+        answers += "mutation StartListening" to """{"data":{"insert_user_book_read":{"id":21,"error":null}}}"""
+        repo.pushAll()
+        val o = calls("mutation StartListening").single().second["o"]!!.jsonObject
+        assertEquals("900", o["progress_seconds"]!!.jsonPrimitive.content)
+        assertEquals("301", o["edition_id"]!!.jsonPrimitive.content)
+        val link = db.trackerLinkDao().get("a", "item", "Hardcover")!!
+        assertEquals("301", link.audioEditionId)
+        assertEquals(3600, link.audioSeconds)
+        assertEquals("21", link.audioReadId)
+        assertEquals(0.25, link.audioLastPushedProgress!!, 1e-9)
+        assertNull(link.lastPushedProgress)
+        assertNull(link.lastError)
+
+        // Nothing moved: no second push, and no second edition lookup.
+        requests.clear()
+        repo.pushAll()
+        assertTrue(calls("books_by_pk").isEmpty())
+        assertTrue(calls("StartListening").isEmpty() && calls("Listened").isEmpty())
+    }
+
+    @Test fun `listening isn't pushed when Hardcover has no audiobook edition`() = runTest {
+        connect()
+        linkBook()
+        db.listeningDao().upsert(ListeningEntity("a", "item", 900.0, 3600.0, false, 1, 1, false))
+        answers += "books_by_pk" to """{"data":{"books_by_pk":{"default_audio_edition":null,"audio_editions":[]}}}"""
+        repo.pushAll()
+        assertTrue(calls("StartListening").isEmpty())
+        assertTrue(calls("update_user_book_read(").isEmpty())
+        val link = db.trackerLinkDao().get("a", "item", "Hardcover")!!
+        assertNull(link.audioEditionId)
+        assertTrue(link.audioLookupAt != null)
+        requests.clear()
+        repo.pushAll()
+        assertTrue(calls("books_by_pk").isEmpty())
+    }
+
     @Test fun `highlights post to the journal, edits update and deletes remove them`() = runTest {
         connect()
         linkBook()
@@ -270,6 +391,48 @@ class HardcoverSyncTest {
         repo.pushAll()
         assertEquals("300", calls("update_user_book_read(").single().second["o"]!!.jsonObject["progress_pages"]!!.jsonPrimitive.content)
         assertEquals("Reading", db.trackerLinkDao().get("a", "item", "Hardcover")!!.lastPushedStatus)
+    }
+
+    private suspend fun linkBoth(change: (TrackerLinkEntity) -> TrackerLinkEntity = { it }) {
+        linkBook()
+        db.trackerLinkDao().upsert(change(db.trackerLinkDao().get("a", "item", "Hardcover")!!.copy(audioEditionId = "300", audioSeconds = 36_000)))
+    }
+
+    @Test fun `sync now sends only the kind used last when nothing moved`() = runTest {
+        connect()
+        // The ebook was finished after listening to a quarter of the audiobook.
+        linkBoth { it.copy(lastPushedStatus = "Read", lastPushedProgress = 1.0, audioLastPushedStatus = "Reading", audioLastPushedProgress = 0.25) }
+        db.progressDao().upsert(ProgressEntity("a", "item", null, 1.0, null, true, 2_000, 2_000, dirty = false))
+        db.listeningDao().upsert(ListeningEntity("a", "item", 9_000.0, 36_000.0, false, 1_000, 1_000, dirty = false))
+        answers += "user_books(where" to """{"data":{"user_books":[{"id":5,"status_id":3,"user_book_reads":[]}]}}"""
+        repo.pushAll(force = true)
+        // The book stays Read, and no read is added.
+        assertTrue(calls("update_user_book(").isEmpty())
+        assertTrue(calls("insert_user_book_read(").isEmpty())
+    }
+
+    @Test fun `sync now after finishing the audiobook adds no more reads`() = runTest {
+        connect()
+        linkBoth { it.copy(lastPushedStatus = "Reading", lastPushedProgress = 0.5, audioLastPushedStatus = "Read", audioLastPushedProgress = 1.0) }
+        db.progressDao().upsert(ProgressEntity("a", "item", null, 0.5, null, false, 1_000, 1_000, dirty = false))
+        db.listeningDao().upsert(ListeningEntity("a", "item", 36_000.0, 36_000.0, true, 2_000, 2_000, dirty = false))
+        answers += "user_books(where" to """{"data":{"user_books":[{"id":5,"status_id":3,"user_book_reads":[]}]}}"""
+        answers += "query ReadFinishedOn" to """{"data":{"user_book_reads":[]}}"""
+        repo.pushAll(force = true)
+        assertTrue(calls("update_user_book(").isEmpty())
+        assertTrue(calls("insert_user_book_read(").isEmpty())
+    }
+
+    @Test fun `the kind used last decides the book's status`() = runTest {
+        connect()
+        linkBoth()
+        db.progressDao().upsert(ProgressEntity("a", "item", null, 1.0, null, true, 2_000, 0, dirty = false))
+        db.listeningDao().upsert(ListeningEntity("a", "item", 9_000.0, 36_000.0, false, 1_000, 1_000, dirty = false))
+        answers += "user_books(where" to """{"data":{"user_books":[{"id":5,"status_id":1,"user_book_reads":[]}]}}"""
+        answers += "mutation Status" to """{"data":{"update_user_book":{"id":5,"error":null}}}"""
+        answers += "insert_user_book_read(" to """{"data":{"insert_user_book_read":{"id":10,"error":null}}}"""
+        repo.pushAll()
+        assertEquals(listOf("2", "3"), calls("mutation Status").map { it.second["s"]!!.jsonPrimitive.content })
     }
 
     // --- Regressions found reviewing PR 18 -------------------------------------------------------

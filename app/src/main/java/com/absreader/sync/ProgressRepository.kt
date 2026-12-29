@@ -29,6 +29,8 @@ class ProgressRepository @Inject constructor(
     private val scheduler: ProgressSyncScheduler,
     private val trackerSync: com.absreader.trackers.TrackerSyncScheduler,
     private val clock: ServerClock,
+    /** Audiobook positions, which share the server's finished flag; null in tests without them. */
+    private val listening: com.absreader.data.db.ListeningDao? = null,
 ) {
     private val mutex = Mutex()
 
@@ -89,6 +91,16 @@ class ProgressRepository @Inject constructor(
 
     suspend fun setFinished(accountId: String, itemId: String, finished: Boolean) {
         val existing = dao.get(accountId, itemId)
+        // The server has one finished flag for the ebook and the audiobook, and clearing it sends the
+        // audiobook back to the start. Asked for here, so do the same: otherwise the push would leave
+        // the flag alone for the audiobook's sake, and the book would come back finished.
+        val audio = listening?.get(accountId, itemId)
+        if (!finished && audio?.isFinished == true) {
+            val now = clock.now(ClockOffsets.serverOf(accountId))
+            listening.upsert(
+                audio.copy(currentTime = 0.0, isFinished = false, localUpdatedAt = now, remoteUpdatedAt = now, dirty = false, serverTime = 0.0)
+            )
+        }
         saveLocal(
             accountId, itemId,
             locatorJson = existing?.locatorJson,
@@ -117,7 +129,8 @@ class ProgressRepository @Inject constructor(
 
     /**
      * Marks the book unread: forgets the position here and deletes the server's progress record,
-     * so it's unread on every device. Works offline; the delete is sent with the next push.
+     * so it's unread on every device. The record also holds the audiobook's position, so that goes
+     * too. Works offline; the delete is sent with the next push.
      */
     suspend fun markUnread(
         accountId: String,
@@ -141,6 +154,7 @@ class ProgressRepository @Inject constructor(
                 )
             )
         }
+        listening?.delete(accountId, itemId)
         scheduler.schedulePush()
     }
 
@@ -169,8 +183,23 @@ class ProgressRepository @Inject constructor(
 
     private suspend fun applyLocked(accountId: String, remote: AbsMediaProgress, local: ProgressEntity?): Boolean {
         if (remote.episodeId != null) return false
-        val hasEbookData = remote.ebookLocation != null || (remote.ebookProgress ?: 0.0) > 0.0 || remote.isFinished
+        val hasEbookPosition = remote.ebookLocation != null || (remote.ebookProgress ?: 0.0) > 0.0
+        // The server keeps one finished flag for an item's ebook and audiobook. A finish on a record
+        // with only a listening position is the audiobook's: the ebook stays as it is, so the two go
+        // to Hardcover as separate reads.
+        // So is a finish with the audiobook listened to the end and the ebook short of its end.
+        val audiobookFinish = remote.isFinished && (
+            (!hasEbookPosition && (remote.duration > 0 || remote.currentTime > 0)) ||
+                (com.absreader.audio.ListeningMerge.listenedToEnd(remote) && (remote.ebookProgress ?: 0.0) < EBOOK_END)
+            )
+        val hasEbookData = hasEbookPosition || (remote.isFinished && !audiobookFinish)
         if (!hasEbookData) return false
+        // The ebook's own finished state is ours when the flag is the audiobook's.
+        val ebook = if (audiobookFinish) remote.copy(isFinished = local?.isFinished ?: false) else remote
+        return applyEbook(accountId, ebook, local)
+    }
+
+    private suspend fun applyEbook(accountId: String, remote: AbsMediaProgress, local: ProgressEntity?): Boolean {
         val pushes = recentPushes(accountId, remote.libraryItemId, clock.now(ClockOffsets.serverOf(accountId)))
         return when (ProgressMerge.decide(local, remote, pushes)) {
             ProgressMerge.Decision.KeepLocal -> false
@@ -223,12 +252,14 @@ class ProgressRepository @Inject constructor(
     /**
      * Fetches the user's whole progress list. Books whose server record is gone (marked unread
      * on another device, e.g. "Discard progress" in the ABS web app) are reset to unread here.
+     * Returns the list, which also holds audiobook positions (see `ListeningRepository`).
      */
-    suspend fun pullAll(accountId: String, client: AbsClient) {
+    suspend fun pullAll(accountId: String, client: AbsClient): List<AbsMediaProgress> {
         val requestedAt = clock.now(ClockOffsets.serverOf(accountId))
         val all = client.me().mediaProgress
         applyRemoteAll(accountId, all)
         resetMissing(accountId, all, requestedAt)
+        return all
     }
 
     /**
@@ -266,9 +297,13 @@ class ProgressRepository @Inject constructor(
                 }
                 val sentAt = System.currentTimeMillis()
                 recordPush(row, clock.toServer(account.serverUrl, sentAt))
+                // The server has one finished flag for the ebook and the audiobook, and clearing it
+                // also sends the listening position back to 0: an unfinished ebook doesn't clear a
+                // finish the audiobook set.
+                val keepAudiobookFinish = !row.isFinished && listening?.get(row.accountId, row.itemId)?.isFinished == true
                 client.updateProgress(
                     row.itemId,
-                    AbsProgressUpdate(row.ebookLocation, row.progress, row.isFinished, row.hidden),
+                    AbsProgressUpdate(row.ebookLocation, row.progress, row.isFinished.takeUnless { keepAudiobookFinish }, row.hidden),
                 )
                 dao.markPushed(
                     row.accountId, row.itemId, row.localUpdatedAt,
@@ -288,6 +323,11 @@ class ProgressRepository @Inject constructor(
             }
         }
         networkError?.let { throw it }
+    }
+
+    private companion object {
+        /** An ebook this far in is at its end. */
+        const val EBOOK_END = 0.99
     }
 
     /**

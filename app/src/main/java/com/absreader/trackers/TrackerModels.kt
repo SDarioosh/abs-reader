@@ -17,6 +17,12 @@ data class TrackerBook(
 enum class ReadingStatus { WantToRead, Reading, Read }
 
 /**
+ * An audiobook edition on a tracker and its length. Listening progress is reported against it in
+ * seconds, so the tracker shows the right time listened and the right edition.
+ */
+data class AudioEdition(val editionId: String, val seconds: Int)
+
+/**
  * What a push left behind on the tracker, stored on the link for the next push. Passed back in,
  * [status] is the status the last push sent (null if the book was never pushed).
  */
@@ -59,6 +65,19 @@ interface Tracker {
      * last push so the tracker can skip lookups.
      */
     suspend fun push(book: TrackerBook, status: ReadingStatus, progress: Double, previous: PushResult): PushResult
+
+    /**
+     * Like [push], for an audiobook: with [audio], progress (0..1) is sent as time listened on that
+     * edition. Trackers without listening progress push it like reading progress.
+     */
+    suspend fun push(book: TrackerBook, status: ReadingStatus, progress: Double, previous: PushResult, audio: AudioEdition?): PushResult =
+        push(book, status, progress, previous)
+
+    /**
+     * The tracker's audiobook edition of [book] with its length, preferring the one with [asin].
+     * Null when the tracker has none, or doesn't track listening.
+     */
+    suspend fun findAudioEdition(book: TrackerBook, asin: String?): AudioEdition? = null
 
     suspend fun disconnect()
 }

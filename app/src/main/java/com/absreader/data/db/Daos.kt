@@ -50,10 +50,30 @@ interface AccountDao {
     @Query("DELETE FROM progress WHERE accountId = :id")
     suspend fun deleteProgress(id: String)
 
+    @Query("DELETE FROM listening WHERE accountId = :id")
+    suspend fun deleteListening(id: String)
+
+    @Query("DELETE FROM bookmarks WHERE accountId = :id")
+    suspend fun deleteBookmarks(id: String)
+
+    @Query("DELETE FROM audio_files WHERE accountId = :id")
+    suspend fun deleteAudioFiles(id: String)
+
+    @Query("DELETE FROM audio_downloads WHERE accountId = :id")
+    suspend fun deleteAudioDownloads(id: String)
+
+    /** Folders of the account's audiobook downloads, finished or not, to delete with the account. */
+    @Query("SELECT directory FROM audio_downloads WHERE accountId = :id")
+    suspend fun audioDownloadDirectories(id: String): List<String>
+
     /** Annotations and reading stats are kept: they exist only on this device and return on sign-in. */
     @androidx.room.Transaction
     suspend fun deleteAccountAndData(id: String) {
         deleteProgress(id)
+        deleteListening(id)
+        deleteBookmarks(id)
+        deleteAudioFiles(id)
+        deleteAudioDownloads(id)
         deleteBooks(id)
         delete(id)
     }
@@ -299,4 +319,147 @@ interface TrackerLinkDao {
 
     @Query("DELETE FROM tracker_links WHERE tracker = :tracker")
     suspend fun deleteAllFor(tracker: String)
+}
+
+@Dao
+interface ListeningDao {
+    @Query("SELECT * FROM listening WHERE accountId = :accountId AND itemId = :itemId")
+    suspend fun get(accountId: String, itemId: String): ListeningEntity?
+
+    @Query("SELECT * FROM listening WHERE accountId = :accountId AND itemId = :itemId")
+    fun observe(accountId: String, itemId: String): Flow<ListeningEntity?>
+
+    @Query("SELECT * FROM listening WHERE dirty = 1")
+    suspend fun getDirty(): List<ListeningEntity>
+
+    @Query("SELECT * FROM listening WHERE accountId = :accountId")
+    suspend fun getAll(accountId: String): List<ListeningEntity>
+
+    /** Audiobooks started and not finished, with their titles; [com.absreader.audio.ContinueListening] orders them. */
+    @Query(
+        """
+        SELECT l.accountId, l.itemId, b.title, b.author, b.ebookFormat, l.currentTime, l.duration, l.isFinished,
+               l.localUpdatedAt, l.remoteUpdatedAt
+        FROM listening l JOIN books b ON b.accountId = l.accountId AND b.itemId = l.itemId
+        WHERE l.accountId = :accountId AND l.isFinished = 0 AND l.currentTime > 0 AND l.hidden = 0
+        """
+    )
+    fun observeInProgress(accountId: String): Flow<List<ListeningWithBook>>
+
+    @Upsert
+    suspend fun upsert(listening: ListeningEntity)
+
+    /** Clears the dirty flag only if nothing changed locally since the push started. */
+    @Query(
+        """
+        UPDATE listening SET dirty = 0, remoteUpdatedAt = :remoteUpdatedAt, serverTime = currentTime
+        WHERE accountId = :accountId AND itemId = :itemId AND localUpdatedAt = :pushedLocalUpdatedAt AND dirty = 1
+        """
+    )
+    suspend fun markPushed(accountId: String, itemId: String, pushedLocalUpdatedAt: Long, remoteUpdatedAt: Long)
+
+    @Query("DELETE FROM listening WHERE accountId = :accountId AND itemId = :itemId")
+    suspend fun delete(accountId: String, itemId: String)
+}
+
+/** A listening position with the book's title, for "Continue listening". */
+data class ListeningWithBook(
+    val accountId: String,
+    val itemId: String,
+    val title: String,
+    val author: String?,
+    val ebookFormat: String?,
+    val currentTime: Double,
+    val duration: Double,
+    val isFinished: Boolean,
+    val localUpdatedAt: Long,
+    val remoteUpdatedAt: Long,
+) {
+    /** 0..1 over the whole book. */
+    val progress: Double get() = if (duration > 0) (currentTime / duration).coerceIn(0.0, 1.0) else 0.0
+}
+
+@Dao
+interface AudioDownloadDao {
+    @Query("SELECT * FROM audio_downloads WHERE accountId = :accountId AND itemId = :itemId")
+    suspend fun get(accountId: String, itemId: String): AudioDownloadEntity?
+
+    @Query("SELECT * FROM audio_downloads WHERE accountId = :accountId AND itemId = :itemId")
+    fun observe(accountId: String, itemId: String): Flow<AudioDownloadEntity?>
+
+    @Query("SELECT * FROM audio_downloads WHERE accountId = :accountId ORDER BY title COLLATE NOCASE")
+    fun observeAll(accountId: String): Flow<List<AudioDownloadEntity>>
+
+    @Query("SELECT * FROM audio_downloads WHERE completedAt IS NULL")
+    suspend fun incomplete(): List<AudioDownloadEntity>
+
+    @Query("SELECT * FROM audio_files WHERE accountId = :accountId AND itemId = :itemId ORDER BY position")
+    suspend fun files(accountId: String, itemId: String): List<AudioFileEntity>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIfMissing(download: AudioDownloadEntity)
+
+    @Upsert
+    suspend fun upsert(download: AudioDownloadEntity)
+
+    @Upsert
+    suspend fun upsertFiles(files: List<AudioFileEntity>)
+
+    @Query("UPDATE audio_files SET done = :done WHERE accountId = :accountId AND itemId = :itemId AND ino = :ino")
+    suspend fun setFileDone(accountId: String, itemId: String, ino: String, done: Boolean)
+
+    @Query("UPDATE audio_downloads SET completedAt = :at WHERE accountId = :accountId AND itemId = :itemId")
+    suspend fun setCompleted(accountId: String, itemId: String, at: Long?)
+
+    @Query("DELETE FROM audio_files WHERE accountId = :accountId AND itemId = :itemId")
+    suspend fun deleteFiles(accountId: String, itemId: String)
+
+    @Query("DELETE FROM audio_downloads WHERE accountId = :accountId AND itemId = :itemId")
+    suspend fun deleteDownload(accountId: String, itemId: String)
+
+    /** Replaces the download's details and file list (a fresh plan from the server). */
+    @androidx.room.Transaction
+    suspend fun replace(download: AudioDownloadEntity, files: List<AudioFileEntity>) {
+        deleteFiles(download.accountId, download.itemId)
+        upsert(download)
+        upsertFiles(files)
+    }
+
+    @androidx.room.Transaction
+    suspend fun delete(accountId: String, itemId: String) {
+        deleteFiles(accountId, itemId)
+        deleteDownload(accountId, itemId)
+    }
+}
+
+@Dao
+interface BookmarkDao {
+    /** The item's bookmarks in book order, without those waiting to be deleted on the server. */
+    @Query("SELECT * FROM bookmarks WHERE accountId = :accountId AND itemId = :itemId AND (pending IS NULL OR pending != 'delete') ORDER BY time")
+    fun observe(accountId: String, itemId: String): Flow<List<BookmarkEntity>>
+
+    @Query("SELECT * FROM bookmarks WHERE accountId = :accountId")
+    suspend fun getAll(accountId: String): List<BookmarkEntity>
+
+    @Query("SELECT * FROM bookmarks WHERE accountId = :accountId AND itemId = :itemId AND time = :time")
+    suspend fun get(accountId: String, itemId: String, time: Double): BookmarkEntity?
+
+    @Query("SELECT * FROM bookmarks WHERE pending IS NOT NULL")
+    suspend fun getPending(): List<BookmarkEntity>
+
+    @Upsert
+    suspend fun upsert(bookmark: BookmarkEntity)
+
+    @Upsert
+    suspend fun upsertAll(bookmarks: List<BookmarkEntity>)
+
+    @Query("DELETE FROM bookmarks WHERE accountId = :accountId AND itemId = :itemId AND time = :time")
+    suspend fun delete(accountId: String, itemId: String, time: Double)
+
+    /** Applies a merge with the server's list in one go. */
+    @androidx.room.Transaction
+    suspend fun apply(upserts: List<BookmarkEntity>, deletes: List<BookmarkEntity>) {
+        deletes.forEach { delete(it.accountId, it.itemId, it.time) }
+        if (upserts.isNotEmpty()) upsertAll(upserts)
+    }
 }

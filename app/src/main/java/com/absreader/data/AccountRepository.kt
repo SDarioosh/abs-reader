@@ -19,6 +19,7 @@ import com.absreader.sync.abs.AbsLoginResponse
 import com.absreader.sync.abs.AbsTokenStore
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,6 +34,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -193,7 +195,13 @@ class AccountRepository @Inject constructor(
 
     /** Removes the account, its downloads and its local progress. */
     suspend fun logout(account: AccountEntity) {
-        bookDao.downloadedPaths(account.id).forEach { File(it).delete() }
+        val ebooks = bookDao.downloadedPaths(account.id)
+        val audiobooks = accountDao.audioDownloadDirectories(account.id)
+        // Audiobooks can be gigabytes in many files: not on the main thread.
+        withContext(Dispatchers.IO) {
+            ebooks.forEach { File(it).delete() }
+            audiobooks.forEach { File(it).deleteRecursively() }
+        }
         accountDao.deleteAccountAndData(account.id)
         invalidate(account.id)
         _expired.update { it - account.id }

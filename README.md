@@ -78,8 +78,9 @@ Rendering is done by the [Readium Kotlin Toolkit](https://github.com/readium/kot
   when you finish. Books are matched by ISBN, or by exact title and author; you can change or remove
   a match on the book's page.
 
-Updates are batched: at most one per minute, and only when the status changes or progress moves
-by 1% or more.
+Reading updates are batched: at most one per minute. Listening doesn't start updates while an
+audiobook plays; one goes out about ten seconds after it's paused, closed or finished. Either way,
+only when the status changes or progress moves by 1% or more.
 
 ### Hardcover OAuth sign-in (optional, for whoever builds the app)
 

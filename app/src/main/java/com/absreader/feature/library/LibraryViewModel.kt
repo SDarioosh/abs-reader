@@ -96,6 +96,7 @@ internal fun AbsLibraryItem.toUiBook(
         coverUrl = client?.coverUrl(id),
         format = format,
         supported = BookFormat.from(format) != null,
+        audio = (media.numTracks ?: 0) > 0 || (media.duration ?: 0.0) > 0,
         progress = p?.progress,
         finished = p?.isFinished == true,
         downloaded = id in downloaded,
@@ -121,6 +122,7 @@ class LibraryViewModel @Inject constructor(
     private val settings: SettingsRepository,
     private val bookRepo: BookRepository,
     private val progress: ProgressRepository,
+    private val listening: com.absreader.audio.ListeningRepository,
 ) : ViewModel() {
     private val _state = MutableStateFlow(LibraryUiState())
     val state: StateFlow<LibraryUiState> = _state.asStateFlow()
@@ -147,6 +149,25 @@ class LibraryViewModel @Inject constructor(
     val continueReading: StateFlow<List<UiBook>> = account.flatMapLatest { a ->
         if (a == null) flowOf(emptyList()) else bookRepo.observeContinueReading(a.id).map { list ->
             list.map { it.toUiBook(accounts.client(a)) }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** Audiobooks in progress, newest first; listening is kept apart from reading. */
+    val continueListening: StateFlow<List<UiBook>> = account.flatMapLatest { a ->
+        if (a == null) flowOf(emptyList()) else listening.observeContinueListening(a.id).map { list ->
+            val client = accounts.client(a)
+            list.map { row ->
+                UiBook(
+                    itemId = row.itemId,
+                    title = row.title,
+                    author = row.author,
+                    coverUrl = client.coverUrl(row.itemId),
+                    format = row.ebookFormat,
+                    supported = BookFormat.from(row.ebookFormat) != null,
+                    audio = true,
+                    progress = row.progress,
+                )
+            }
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -206,13 +227,17 @@ class LibraryViewModel @Inject constructor(
     }
 
     private suspend fun syncProgress(a: AccountEntity, c: AbsClient) {
-        runCatching { progress.pullAll(a.id, c) }
+        val all = runCatching { listening.syncAll(a.id) { progress.pullAll(a.id, c) } }.getOrDefault(emptyList())
         // Make sure books in progress elsewhere show up under "Continue reading".
         progress.observeAll(a.id).first()
             .filter { !it.isFinished && !it.hidden && it.progress > 0 && bookRepo.get(a.id, it.itemId) == null }
             .sortedByDescending { it.remoteUpdatedAt }
             .take(20)
             .forEach { p -> runCatching { bookRepo.cache(a.id, c.item(p.itemId)) } }
+        // And audiobooks under "Continue listening" (which needs the title from the books table).
+        com.absreader.audio.ContinueListening.fromServer(all)
+            .filter { bookRepo.get(a.id, it) == null }
+            .forEach { id -> runCatching { bookRepo.cache(a.id, c.item(id)) } }
     }
 
     fun hideFromContinueReading(itemId: String) {
@@ -269,7 +294,7 @@ class LibraryViewModel @Inject constructor(
                         _state.update { it.copy(items = results, total = results.size, page = 0, loading = false) }
                     }
                     s.mode == LibraryMode.Books -> {
-                        val page = c.libraryItems(libraryId, 0, sort = s.sort, descending = s.descending)
+                        val page = c.libraryItems(libraryId, 0, sort = s.sort, descending = s.descending, filter = null)
                         _state.update { it.copy(items = page.results, total = page.total, page = 0, loading = false) }
                     }
                     s.mode == LibraryMode.Series -> {
@@ -297,7 +322,7 @@ class LibraryViewModel @Inject constructor(
         _state.update { it.copy(loadingMore = true) }
         moreJob = viewModelScope.launch {
             try {
-                val page = c.libraryItems(libraryId, s.page + 1, sort = s.sort, descending = s.descending)
+                val page = c.libraryItems(libraryId, s.page + 1, sort = s.sort, descending = s.descending, filter = null)
                 _state.update { st ->
                     // Appending a page of a different library or sort order would mix two lists.
                     if (st.libraryId != s.libraryId || st.sort != s.sort || st.descending != s.descending ||

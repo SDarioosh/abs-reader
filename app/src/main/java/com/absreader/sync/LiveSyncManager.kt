@@ -39,6 +39,8 @@ data class RemoteProgressChange(val accountId: String, val itemId: String, val p
 class LiveSyncManager @Inject constructor(
     private val accounts: AccountRepository,
     private val progress: ProgressRepository,
+    private val listening: com.absreader.audio.ListeningRepository,
+    private val bookmarks: com.absreader.audio.BookmarkRepository,
     private val json: Json,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
@@ -96,7 +98,10 @@ class LiveSyncManager @Inject constructor(
                     _status.value = Status.Live
                     refreshedOnce = false
                     // Catch up on anything missed while disconnected.
-                    scope.launch { runCatching { progress.pullAll(account.id, client) } }
+                    scope.launch {
+                        runCatching { listening.syncAll(account.id) { progress.pullAll(account.id, client) } }
+                        runCatching { bookmarks.refresh(account.id, client) }
+                    }
                 }
 
                 override fun onAuthFailed() {
@@ -126,6 +131,10 @@ class LiveSyncManager @Inject constructor(
                     events.trySend(Batch(account.id, all, completeFrom = client))
                 }
 
+                override fun onBookmarks(all: List<com.absreader.sync.abs.AbsBookmark>) {
+                    events.trySend(Batch(account.id, emptyList(), bookmarks = all))
+                }
+
                 override fun onDisconnected() {
                     if (_status.value == Status.Live) _status.value = Status.Connecting
                 }
@@ -140,19 +149,29 @@ class LiveSyncManager @Inject constructor(
     private val events = kotlinx.coroutines.channels.Channel<Batch>(kotlinx.coroutines.channels.Channel.UNLIMITED)
 
     /** [completeFrom] is set when [records] is the user's whole list (`user_updated`). */
-    private class Batch(val accountId: String, val records: List<AbsMediaProgress>, val completeFrom: AbsClient? = null)
+    private class Batch(
+        val accountId: String,
+        val records: List<AbsMediaProgress>,
+        val completeFrom: AbsClient? = null,
+        /** The user's whole bookmark list, from `user_updated`. */
+        val bookmarks: List<com.absreader.sync.abs.AbsBookmark>? = null,
+    )
 
     init {
         scope.launch {
             for (batch in events) {
                 val accountId = batch.accountId
+                batch.bookmarks?.let { all -> runCatching { bookmarks.applyRemote(accountId, all) } }
+                if (batch.records.isEmpty() && batch.completeFrom == null) continue
                 runCatching { progress.applyRemoteAll(accountId, batch.records) }.getOrDefault(emptyList()).forEach { remote ->
                     _changes.tryEmit(RemoteProgressChange(accountId, remote.libraryItemId, remote.ebookProgress ?: 0.0))
                 }
+                // Audiobook positions from other devices, kept apart from reading.
+                runCatching { listening.applyRemoteAll(accountId, batch.records) }
                 // A book missing from the whole list may have been marked unread elsewhere.
                 val client = batch.completeFrom ?: continue
                 if (runCatching { progress.hasMissing(accountId, batch.records) }.getOrDefault(false)) {
-                    runCatching { progress.pullAll(accountId, client) }
+                    runCatching { listening.syncAll(accountId) { progress.pullAll(accountId, client) } }
                 }
             }
         }

@@ -111,7 +111,116 @@ class MigrationTest {
         }
     }
 
+    @Test fun `v6 to v7 keeps links and adds listening positions and audiobook editions`() {
+        helper.createDatabase(DB7, 6).use { db ->
+            db.execSQL(
+                """INSERT INTO tracker_links (accountId, itemId, tracker, remoteBookId, title, enabled, matchedAutomatically,
+                   ratingPending, pendingReviewSpoilers) VALUES ('a', 'i', 'Hardcover', '427578', 'Dune', 1, 0, 0, 0)"""
+            )
+        }
+        helper.runMigrationsAndValidate(DB7, 7, true).use { db ->
+            db.query("SELECT title, audioEditionId, audioSeconds, audioLookupAt FROM tracker_links").use { c ->
+                c.moveToFirst()
+                assertEquals("Dune", c.getString(0))
+                assertTrue(c.isNull(1) && c.isNull(2) && c.isNull(3))
+            }
+            db.execSQL(
+                """INSERT INTO listening (accountId, itemId, currentTime, duration, isFinished, localUpdatedAt, remoteUpdatedAt, dirty)
+                   VALUES ('a', 'i', 61.5, 3600, 0, 1, 2, 1)"""
+            )
+            db.query("SELECT currentTime FROM listening").use { c -> c.moveToFirst(); assertEquals(61.5, c.getDouble(0), 0.0) }
+        }
+    }
+
+    @Test fun `v7 to v8 keeps listening positions and adds audiobook downloads`() {
+        helper.createDatabase(DB8, 7).use { db ->
+            db.execSQL(
+                """INSERT INTO listening (accountId, itemId, currentTime, duration, isFinished, localUpdatedAt, remoteUpdatedAt, dirty)
+                   VALUES ('a', 'i', 61.5, 3600, 0, 1, 2, 1)"""
+            )
+        }
+        helper.runMigrationsAndValidate(DB8, 8, true).use { db ->
+            db.query("SELECT currentTime, dirty FROM listening WHERE itemId = 'i'").use { c ->
+                c.moveToFirst()
+                assertEquals(61.5, c.getDouble(0), 0.0)
+                assertEquals(1, c.getInt(1))
+            }
+            db.execSQL(
+                """INSERT INTO audio_downloads (accountId, itemId, title, author, duration, chaptersJson, directory, totalBytes, createdAt, completedAt)
+                   VALUES ('a', 'i', 'Dune', NULL, 3600, '[]', '/data/x', 1000, 1, NULL)"""
+            )
+            db.execSQL(
+                """INSERT INTO audio_files (accountId, itemId, ino, position, startOffset, duration, mimeType, size, fileName, done)
+                   VALUES ('a', 'i', '123', 0, 0, 3600, 'audio/mpeg', 1000, '001.mp3', 0)"""
+            )
+            db.query("SELECT d.title, f.fileName, d.completedAt FROM audio_downloads d JOIN audio_files f ON f.itemId = d.itemId").use { c ->
+                c.moveToFirst()
+                assertEquals("Dune", c.getString(0))
+                assertEquals("001.mp3", c.getString(1))
+                assertTrue(c.isNull(2))
+            }
+        }
+    }
+
+    @Test fun `v8 to v9 keeps downloads and adds bookmarks`() {
+        helper.createDatabase(DB9, 8).use { db ->
+            db.execSQL(
+                """INSERT INTO listening (accountId, itemId, currentTime, duration, isFinished, localUpdatedAt, remoteUpdatedAt, dirty)
+                   VALUES ('a', 'i', 61.5, 3600, 0, 1, 2, 0)"""
+            )
+            db.execSQL(
+                """INSERT INTO audio_downloads (accountId, itemId, title, author, duration, chaptersJson, directory, totalBytes, createdAt, completedAt)
+                   VALUES ('a', 'i', 'Dune', NULL, 3600, '[]', '/data/x', 1000, 1, 5)"""
+            )
+        }
+        helper.runMigrationsAndValidate(DB9, 9, true).use { db ->
+            db.query("SELECT d.title, d.completedAt, l.currentTime FROM audio_downloads d JOIN listening l ON l.itemId = d.itemId").use { c ->
+                c.moveToFirst()
+                assertEquals("Dune", c.getString(0))
+                assertEquals(5L, c.getLong(1))
+                assertEquals(61.5, c.getDouble(2), 0.0)
+            }
+            db.execSQL(
+                """INSERT INTO bookmarks (accountId, itemId, time, title, createdAt, pending)
+                   VALUES ('a', 'i', 61.0, 'The duel', 1, 'create')"""
+            )
+            db.execSQL(
+                """INSERT INTO bookmarks (accountId, itemId, time, title, createdAt, pending)
+                   VALUES ('a', 'i', 120.0, 'Synced', 2, NULL)"""
+            )
+            db.query("SELECT title, pending FROM bookmarks WHERE itemId = 'i' ORDER BY time").use { c ->
+                c.moveToFirst()
+                assertEquals("The duel", c.getString(0))
+                assertEquals("create", c.getString(1))
+                c.moveToNext()
+                assertTrue(c.isNull(1))
+            }
+        }
+    }
+
+    @Test fun `v9 to v10 keeps listening positions and adds what the server had`() {
+        helper.createDatabase(DB10, 9).use { db ->
+            db.execSQL(
+                """INSERT INTO listening (accountId, itemId, currentTime, duration, isFinished, localUpdatedAt, remoteUpdatedAt, dirty)
+                   VALUES ('a', 'i', 61.5, 3600, 0, 1, 2, 1)"""
+            )
+        }
+        helper.runMigrationsAndValidate(DB10, 10, true).use { db ->
+            db.query("SELECT currentTime, dirty, serverTime, hidden FROM listening").use { c ->
+                c.moveToFirst()
+                assertEquals(61.5, c.getDouble(0), 0.0)
+                assertEquals(1, c.getInt(1))
+                assertTrue(c.isNull(2))
+                assertEquals(0, c.getInt(3))
+            }
+        }
+    }
+
     private companion object {
+        const val DB10 = "migration-test-10"
+        const val DB9 = "migration-test-9"
+        const val DB8 = "migration-test-8"
+        const val DB7 = "migration-test-7"
         const val DB6 = "migration-test-6"
         const val DB5 = "migration-test-5"
         const val DB4 = "migration-test-4"

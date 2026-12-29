@@ -28,6 +28,8 @@ class AbsSocket(
         fun onUserUpdated(all: List<AbsMediaProgress>) {
             if (all.isNotEmpty()) onProgress(all)
         }
+        /** `user_updated`: the user's bookmarks, all items, when the payload carries them. */
+        fun onBookmarks(all: List<AbsBookmark>) = Unit
         fun onDisconnected()
         fun onError(message: String) = Unit
     }
@@ -59,7 +61,11 @@ class AbsSocket(
             listener.onError((e as? Throwable)?.let { t -> generateSequence(t) { it.cause }.joinToString(" <- ") { it.toString() } } ?: e.toString())
         }
         socket.on("user_item_progress_updated") { args -> parseProgress(args.firstOrNull())?.let { listener.onProgress(listOf(it)) } }
-        socket.on("user_updated") { args -> parseUserProgressOrNull(json, args.firstOrNull())?.let(listener::onUserUpdated) }
+        socket.on("user_updated") { args ->
+            val payload = args.firstOrNull()
+            parseUserProgressOrNull(json, payload)?.let(listener::onUserUpdated)
+            parseUserBookmarksOrNull(json, payload)?.let(listener::onBookmarks)
+        }
     }
 
     fun connect() {
@@ -90,6 +96,14 @@ class AbsSocket(
             val list = (payload as? JSONObject)?.optJSONArray("mediaProgress") ?: return null
             return (0 until list.length()).mapNotNull { i ->
                 list.optJSONObject(i)?.let { runCatching { json.decodeFromString<AbsMediaProgress>(it.toString()) }.getOrNull() }
+            }
+        }
+
+        /** The `bookmarks` of a `user_updated` payload; null when it has none, so that isn't taken as "no bookmarks". */
+        fun parseUserBookmarksOrNull(json: Json, payload: Any?): List<AbsBookmark>? {
+            val list = (payload as? JSONObject)?.optJSONArray("bookmarks") ?: return null
+            return (0 until list.length()).mapNotNull { i ->
+                list.optJSONObject(i)?.let { runCatching { json.decodeFromString<AbsBookmark>(it.toString()) }.getOrNull() }
             }
         }
 

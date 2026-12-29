@@ -15,12 +15,30 @@ class ProgressSyncWorker @AssistedInject constructor(
     @Assisted params: WorkerParameters,
     private val progress: ProgressRepository,
     private val accounts: AccountRepository,
+    private val listening: com.absreader.audio.ListeningRepository,
+    private val bookmarks: com.absreader.audio.BookmarkRepository,
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result = try {
-        progress.pushDirty()
+        // Audiobook positions go out even when an ebook push fails, and the failure still counts.
+        val readingError = try {
+            progress.pushDirty()
+            null
+        } catch (e: AbsException) {
+            e
+        }
+        val listeningError = try {
+            listening.pushDirty()
+            null
+        } catch (e: AbsException) {
+            e
+        }
+        bookmarks.pushDirty()
+        (readingError ?: listeningError)?.let { throw it }
         if (inputData.getBoolean(KEY_PULL, false)) {
-            accounts.activeClient()?.let { (account, client) -> progress.pullAll(account.id, client) }
+            accounts.activeClient()?.let { (account, client) ->
+                listening.syncAll(account.id) { progress.pullAll(account.id, client) }
+            }
             com.absreader.widget.ContinueReadingWidget.refresh(applicationContext)
         }
         Result.success()

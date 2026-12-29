@@ -50,6 +50,10 @@ enum class AbsSort(val key: String) {
 /** Library filters. ABS encodes the value as `group.base64(value)`. */
 sealed class AbsFilter(val group: String, val value: String) {
     data object HasEbook : AbsFilter("ebooks", "ebook")
+    /** Audiobooks in one file. */
+    data object SingleTrack : AbsFilter("tracks", "single")
+    /** Audiobooks in several files. */
+    data object MultiTrack : AbsFilter("tracks", "multi")
     class Series(id: String) : AbsFilter("series", id)
     class Author(id: String) : AbsFilter("authors", id)
 
@@ -142,12 +146,80 @@ class AbsClient(
         }
     }
 
+    /** Saves an audiobook position without a playback session (offline listening caught up later). */
+    suspend fun updateListening(itemId: String, update: AbsListeningUpdate) {
+        authed<Unit> {
+            method = HttpMethod.Patch
+            path("/api/me/progress/$itemId")
+            contentType(ContentType.Application.Json)
+            setBody(update)
+        }
+    }
+
+    /**
+     * Opens a playback session for an audiobook. The server closes this device's older sessions
+     * and answers with the tracks to stream and the position to start from.
+     */
+    suspend fun startPlayback(itemId: String, request: AbsPlayRequest): AbsPlaybackSession = authed {
+        method = HttpMethod.Post
+        path("/api/items/$itemId/play")
+        contentType(ContentType.Application.Json)
+        setBody(request)
+    }
+
+    /** Reports the position and time listened since the last sync; the server saves the progress. */
+    suspend fun syncSession(sessionId: String, sync: AbsSessionSync) {
+        authed<Unit> {
+            method = HttpMethod.Post
+            path("/api/session/$sessionId/sync")
+            contentType(ContentType.Application.Json)
+            setBody(sync)
+        }
+    }
+
+    suspend fun closeSession(sessionId: String, sync: AbsSessionSync?) {
+        authed<Unit> {
+            method = HttpMethod.Post
+            path("/api/session/$sessionId/close")
+            if (sync != null) {
+                contentType(ContentType.Application.Json)
+                setBody(sync)
+            }
+        }
+    }
+
     /**
      * Deletes a progress record, which returns the book to unread on every device. Takes the
      * record's own id ([AbsMediaProgress.id]), not the library item id.
      */
     suspend fun deleteProgress(progressId: String) {
         authed<Unit> { method = HttpMethod.Delete; path("/api/me/progress/$progressId") }
+    }
+
+    /** The user's bookmarks, all items; null when the server didn't send the list. */
+    suspend fun bookmarks(): List<AbsBookmark>? = me().bookmarks
+
+    /** Adds a bookmark; one already at that time is renamed instead (the server's rule). */
+    suspend fun createBookmark(itemId: String, time: Double, title: String): AbsBookmark = authed {
+        method = HttpMethod.Post
+        path("/api/me/item/$itemId/bookmark")
+        contentType(ContentType.Application.Json)
+        setBody(AbsBookmarkRequest(time, title))
+    }
+
+    /** Renames the bookmark at [time]. Throws [AbsException.NotFound] when it's gone from the server. */
+    suspend fun renameBookmark(itemId: String, time: Double, title: String) {
+        authed<Unit> {
+            method = HttpMethod.Patch
+            path("/api/me/item/$itemId/bookmark")
+            contentType(ContentType.Application.Json)
+            setBody(AbsBookmarkRequest(time, title))
+        }
+    }
+
+    /** Deletes the bookmark at [time]. Throws [AbsException.NotFound] when it's already gone. */
+    suspend fun deleteBookmark(itemId: String, time: Double) {
+        authed<Unit> { method = HttpMethod.Delete; path("/api/me/item/$itemId/bookmark/${bookmarkTimePath(time)}") }
     }
 
     fun coverUrl(itemId: String, width: Int = 400): String = "$baseUrl/api/items/$itemId/cover?width=$width"
@@ -287,6 +359,10 @@ class AbsClient(
     }
 
     companion object {
+        /** A bookmark's time as the server reads it back from the path (`Number(req.params.time)`). */
+        internal fun bookmarkTimePath(time: Double): String =
+            if (time == Math.floor(time) && kotlin.math.abs(time) < 1e15) time.toLong().toString() else time.toString()
+
         /** Free space to leave on top of the book's size. */
         private const val SPACE_MARGIN = 20L * 1024 * 1024
 

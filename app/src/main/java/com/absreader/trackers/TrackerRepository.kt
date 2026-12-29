@@ -1,6 +1,9 @@
 package com.absreader.trackers
 
 import com.absreader.data.db.BookDao
+import com.absreader.data.db.ListeningDao
+import com.absreader.data.db.ListeningEntity
+import com.absreader.data.db.ProgressEntity
 import com.absreader.data.db.ProgressDao
 import com.absreader.data.db.TrackerLinkDao
 import com.absreader.data.db.TrackerLinkEntity
@@ -34,6 +37,8 @@ class TrackerRepository internal constructor(
     private val annotations: AnnotationDao? = null,
     /** Pause between journal posts, to stay well inside Hardcover's rate limit. */
     private val journalSpacingMs: Long = 1_100,
+    /** Audiobook positions; null in tests that only exercise reading progress. */
+    private val listening: ListeningDao? = null,
 ) {
     @Inject constructor(
         hardcover: HardcoverTracker,
@@ -44,7 +49,8 @@ class TrackerRepository internal constructor(
         scheduler: TrackerSyncScheduler,
         hardcoverService: HardcoverService,
         annotations: AnnotationDao,
-    ) : this(listOf(hardcover), links, books, progress, credentials, scheduler, hardcoverService, annotations)
+        listening: ListeningDao,
+    ) : this(listOf(hardcover), links, books, progress, credentials, scheduler, hardcoverService, annotations, listening = listening)
 
     fun observeLink(accountId: String, itemId: String, tracker: TrackerId): Flow<TrackerLinkEntity?> =
         links.observe(accountId, itemId).map { list -> list.firstOrNull { it.tracker == tracker.name } }
@@ -162,43 +168,25 @@ class TrackerRepository internal constructor(
 
     /**
      * Pushes every enabled link whose progress moved. Returns true if something should be retried
-     * later (network or rate limit).
+     * later (network or rate limit). [force] sends progress that hasn't moved too; of a book both
+     * read and listened to, only the kind used last, since the book has one status on the tracker.
      */
     suspend fun pushAll(force: Boolean = false): Boolean {
         var retry = false
         val connected = connected().map { it.id.name }.toSet()
         for (link in links.getEnabled()) {
             if (link.tracker !in connected) continue
-            val p = progress.get(link.accountId, link.itemId) ?: continue
-            val status = TrackerMatcher.statusFor(p.progress, p.isFinished) ?: continue
-            if (!force && !TrackerMatcher.needsPush(status, p.progress, link.lastPushedStatus, link.lastPushedProgress)) continue
             val tracker = all.firstOrNull { it.id.name == link.tracker } ?: continue
-            try {
-                val result = tracker.push(
-                    TrackerBook(link.remoteBookId, link.title, link.author, link.coverUrl, link.pages, link.editionId),
-                    status, p.progress,
-                    PushResult(link.userBookId, link.readId, link.lastPushedStatus?.let { s -> ReadingStatus.entries.firstOrNull { it.name == s } }),
-                )
-                updateLink(link) {
-                    it.copy(
-                        userBookId = result.userBookId ?: it.userBookId,
-                        readId = result.readId ?: it.readId,
-                        lastPushedProgress = p.progress,
-                        lastPushedStatus = status.name,
-                        lastSyncedAt = System.currentTimeMillis(),
-                        lastError = null,
-                    )
-                }
-                if (status == ReadingStatus.Read) hardcoverService?.invalidateStats()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: TrackerException.Network) {
-                retry = true
-            } catch (e: TrackerException.RateLimited) {
-                retry = true
-                updateLink(link) { it.copy(lastError = e.message) }
-            } catch (e: Exception) {
-                updateLink(link) { it.copy(lastError = e.message ?: "Sync failed.") }
+            val p = progress.get(link.accountId, link.itemId)
+            val l = listening?.get(link.accountId, link.itemId)
+            val listenedLast = TrackerMatcher.listenedLast(p, l)
+            // The kind used last goes last, so the book's status ends up as its.
+            for (audio in listOf(!listenedLast, listenedLast)) {
+                // Read again: the first push may have changed the link.
+                val current = links.get(link.accountId, link.itemId, link.tracker) ?: break
+                val forced = force && audio == listenedLast
+                val again = if (audio) l != null && pushListening(tracker, current, l, forced) else p != null && pushReading(tracker, current, p, forced)
+                if (again) retry = true
             }
         }
         hardcoverService?.let { service ->
@@ -213,6 +201,97 @@ class TrackerRepository internal constructor(
             }
         }
         return retry
+    }
+
+    /** Pushes the ebook position. Returns true if it should be retried later. */
+    private suspend fun pushReading(tracker: Tracker, link: TrackerLinkEntity, p: ProgressEntity, force: Boolean): Boolean {
+        val status = TrackerMatcher.statusFor(p.progress, p.isFinished) ?: return false
+        if (!force && !TrackerMatcher.needsPush(status, p.progress, link.lastPushedStatus, link.lastPushedProgress)) return false
+        try {
+            val result = tracker.push(
+                TrackerBook(link.remoteBookId, link.title, link.author, link.coverUrl, link.pages, link.editionId),
+                status, p.progress,
+                PushResult(link.userBookId, link.readId, link.lastPushedStatus?.let { s -> ReadingStatus.entries.firstOrNull { it.name == s } }),
+            )
+            updateLink(link) {
+                it.copy(
+                    userBookId = result.userBookId ?: it.userBookId,
+                    readId = result.readId ?: it.readId,
+                    lastPushedProgress = p.progress,
+                    lastPushedStatus = status.name,
+                    lastSyncedAt = System.currentTimeMillis(),
+                    lastError = null,
+                )
+            }
+            if (status == ReadingStatus.Read) hardcoverService?.invalidateStats()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: TrackerException.Network) {
+            return true
+        } catch (e: TrackerException.RateLimited) {
+            updateLink(link) { it.copy(lastError = e.message) }
+            return true
+        } catch (e: Exception) {
+            updateLink(link) { it.copy(lastError = e.message ?: "Sync failed.") }
+        }
+        return false
+    }
+
+    /**
+     * Pushes the audiobook position as time listened on the tracker's audiobook edition, as a read
+     * of its own so it never overwrites the ebook's progress. A book whose tracker entry has no
+     * audiobook edition isn't pushed (and is looked up again after [retryMissAfterMs]). Returns true
+     * if it should be retried later.
+     */
+    private suspend fun pushListening(
+        tracker: Tracker,
+        link: TrackerLinkEntity,
+        l: ListeningEntity,
+        force: Boolean,
+        now: Long = System.currentTimeMillis(),
+    ): Boolean {
+        if (l.duration <= 0 && !l.isFinished) return false
+        val fraction = l.progress
+        val status = TrackerMatcher.statusFor(fraction, l.isFinished) ?: return false
+        if (!force && !TrackerMatcher.needsPush(status, fraction, link.audioLastPushedStatus, link.audioLastPushedProgress)) return false
+        val book = TrackerBook(link.remoteBookId, link.title, link.author, link.coverUrl, link.pages, link.editionId)
+        try {
+            var current = link
+            val lookedUp = current.audioLookupAt
+            if (current.audioEditionId == null && (lookedUp == null || now - lookedUp >= retryMissAfterMs)) {
+                val edition = tracker.findAudioEdition(book, books.get(link.accountId, link.itemId)?.asin)
+                updateLink(current) { it.copy(audioEditionId = edition?.editionId, audioSeconds = edition?.seconds, audioLookupAt = now) }
+                current = links.get(link.accountId, link.itemId, link.tracker) ?: return false
+            }
+            val editionId = current.audioEditionId ?: return false
+            val seconds = current.audioSeconds ?: return false
+            val result = tracker.push(
+                book, status, fraction,
+                PushResult(current.userBookId, current.audioReadId, current.audioLastPushedStatus?.let { s -> ReadingStatus.entries.firstOrNull { it.name == s } }),
+                AudioEdition(editionId, seconds),
+            )
+            updateLink(current) {
+                it.copy(
+                    userBookId = result.userBookId ?: it.userBookId,
+                    audioReadId = result.readId ?: it.audioReadId,
+                    audioLastPushedProgress = fraction,
+                    audioLastPushedStatus = status.name,
+                    lastSyncedAt = System.currentTimeMillis(),
+                    lastError = null,
+                )
+            }
+            if (status == ReadingStatus.Read) hardcoverService?.invalidateStats()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: TrackerException.Network) {
+            return true
+        } catch (e: TrackerException.RateLimited) {
+            updateLink(link) { it.copy(lastError = e.message) }
+            return true
+        } catch (e: Exception) {
+            updateLink(link) { it.copy(lastError = e.message ?: "Sync failed.") }
+        }
+        return false
     }
 
     /**

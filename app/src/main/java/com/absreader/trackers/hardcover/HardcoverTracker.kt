@@ -1,6 +1,7 @@
 package com.absreader.trackers.hardcover
 
 import com.absreader.di.AppModule
+import com.absreader.trackers.AudioEdition
 import com.absreader.trackers.OAuthTokens
 import com.absreader.trackers.PushResult
 import com.absreader.trackers.ReadingStatus
@@ -123,13 +124,44 @@ class HardcoverTracker @Inject constructor(
         return HardcoverParsing.edition((data.obj("editions") as? JsonArray)?.firstOrNull() as? JsonObject)
     }
 
-    override suspend fun push(book: TrackerBook, status: ReadingStatus, progress: Double, previous: PushResult): PushResult {
+    override suspend fun push(book: TrackerBook, status: ReadingStatus, progress: Double, previous: PushResult): PushResult =
+        push(book, status, progress, previous, audio = null)
+
+    override suspend fun findAudioEdition(book: TrackerBook, asin: String?): AudioEdition? {
+        val bookId = book.remoteId.toIntOrNull() ?: return null
+        val data = graphql(
+            """
+            query AudioEditions(${'$'}b: Int!) {
+              books_by_pk(id: ${'$'}b) {
+                default_audio_edition { id audio_seconds asin }
+                audio_editions: editions(
+                  where: {reading_format_id: {_eq: 2}, audio_seconds: {_gt: 0}},
+                  order_by: {users_count: desc},
+                  limit: 10
+                ) { id audio_seconds asin }
+              }
+            }
+            """.trimIndent(),
+            buildJsonObject { put("b", bookId) },
+        )
+        return HardcoverParsing.audioEdition(data.obj("books_by_pk") as? JsonObject, asin)
+    }
+
+    override suspend fun push(
+        book: TrackerBook,
+        status: ReadingStatus,
+        progress: Double,
+        previous: PushResult,
+        audio: AudioEdition?,
+    ): PushResult {
         val bookId = book.remoteId.toIntOrNull() ?: throw TrackerException.Failed("Invalid Hardcover book id.")
         val userId = userId()
         val wanted = HardcoverStatus.of(status)
-        val editionId = book.editionId?.toIntOrNull()
+        // Listening progress is measured against the audiobook edition, so the read uses it.
+        val audioSeconds = audio?.seconds?.takeIf { it >= 2 }
+        val editionId = audio?.takeIf { audioSeconds != null }?.editionId?.toIntOrNull() ?: book.editionId?.toIntOrNull()
 
-        var entry = findUserBook(userId, bookId)
+        var entry = findUserBook(userId, bookId, audio = audioSeconds != null, audioEditionId = editionId)
         // Whether the book was being read before this push: on Hardcover, or here (this app pushed it
         // unfinished before). A book whose first push is already Read was finished at some unknown time.
         val wasReading = entry?.statusId == HardcoverStatus.CURRENTLY_READING || entry?.readId != null ||
@@ -150,7 +182,7 @@ class HardcoverTracker @Inject constructor(
                 },
             ).mutationResult("insert_user_book")
             created.int("id") ?: throw TrackerException.Failed("Hardcover didn't add the book.")
-            entry = findUserBook(userId, bookId) ?: throw TrackerException.Failed("Hardcover didn't add the book.")
+            entry = findUserBook(userId, bookId, audio = audioSeconds != null, audioEditionId = editionId) ?: throw TrackerException.Failed("Hardcover didn't add the book.")
         } else if (entry.statusId != wanted) {
             // Moving a Read book back to Currently Reading starts a re-read on Hardcover.
             val entryId = entry.id
@@ -158,16 +190,32 @@ class HardcoverTracker @Inject constructor(
                 """mutation Status(${'$'}id: Int!, ${'$'}s: Int!) { update_user_book(id: ${'$'}id, object: {status_id: ${'$'}s}) { id error } }""",
                 buildJsonObject { put("id", entryId); put("s", wanted) },
             ).mutationResult("update_user_book")
-            entry = findUserBook(userId, bookId) ?: entry
+            entry = findUserBook(userId, bookId, audio = audioSeconds != null, audioEditionId = editionId) ?: entry
         }
         val current = entry
         if (status == ReadingStatus.Read) {
-            finishRead(current, wasReading, editionId, current.readPages ?: book.pages)
+            finishRead(current, wasReading, editionId, if (audioSeconds != null) null else current.readPages ?: book.pages, audioSeconds)
             return PushResult(userBookId = current.id.toString(), readId = null)
         }
 
         var readId = current.readId
-        if (status == ReadingStatus.Reading) {
+        if (status == ReadingStatus.Reading && audioSeconds != null) {
+            // Reaching the end would make Hardcover finish the read; leave that to the Read status.
+            val seconds = (progress * audioSeconds).roundToInt().coerceIn(1, audioSeconds - 1)
+            val input = buildJsonObject {
+                put("progress_seconds", seconds)
+                editionId?.let { put("edition_id", it) }
+                // Sent again on updates: an update without it has been seen to clear the start date.
+                put("started_at", (current.readStartedAt ?: LocalDate.now()).toString())
+            }
+            readId = if (readId != null) {
+                graphql(UPDATE_LISTENING, buildJsonObject { put("id", readId); put("o", input) })
+                    .mutationResult("update_user_book_read").int("id") ?: readId
+            } else {
+                graphql(INSERT_LISTENING, buildJsonObject { put("ub", current.id); put("o", input) })
+                    .mutationResult("insert_user_book_read").int("id")
+            }
+        } else if (status == ReadingStatus.Reading) {
             val pages = current.readPages ?: book.pages
             // A one-page "edition" (a placeholder) has no page between first and last to report.
             if (pages != null && pages >= 2) {
@@ -205,14 +253,14 @@ class HardcoverTracker @Inject constructor(
      * unless Hardcover closed one itself today when the status changed. A book that wasn't being read
      * (marked finished long ago, then matched) only gets the status: its dates aren't known.
      */
-    private suspend fun finishRead(current: UserBook, wasReading: Boolean, editionId: Int?, pages: Int?) {
+    private suspend fun finishRead(current: UserBook, wasReading: Boolean, editionId: Int?, pages: Int?, audioSeconds: Int? = null) {
         val today = LocalDate.now()
         if (current.readId != null) {
             graphql(
                 UPDATE_READ,
                 buildJsonObject {
                     put("id", current.readId)
-                    put("o", HardcoverParsing.finishedReadInput(today.toString(), current.readStartedAt, editionId, pages))
+                    put("o", HardcoverParsing.finishedReadInput(today.toString(), current.readStartedAt, editionId, pages, audioSeconds))
                 },
             ).mutationResult("update_user_book_read")
             return
@@ -225,7 +273,7 @@ class HardcoverTracker @Inject constructor(
             INSERT_READ,
             buildJsonObject {
                 put("ub", current.id)
-                put("o", HardcoverParsing.finishedReadInput(today.toString(), null, editionId, pages))
+                put("o", HardcoverParsing.finishedReadInput(today.toString(), null, editionId, pages, audioSeconds))
             },
         ).mutationResult("insert_user_book_read")
     }
@@ -246,14 +294,14 @@ class HardcoverTracker @Inject constructor(
     /** [readId] is the open (unfinished) read, if any. */
     private data class UserBook(val id: Int, val statusId: Int?, val readId: Int?, val readPages: Int?, val readStartedAt: LocalDate? = null)
 
-    private suspend fun findUserBook(userId: Int, bookId: Int): UserBook? {
+    private suspend fun findUserBook(userId: Int, bookId: Int, audio: Boolean, audioEditionId: Int?): UserBook? {
         val data = graphql(
             """
             query Mine(${'$'}u: Int!, ${'$'}b: Int!) {
               user_books(where: {user_id: {_eq: ${'$'}u}, book_id: {_eq: ${'$'}b}}, limit: 1) {
                 id status_id
-                user_book_reads(where: {finished_at: {_is_null: true}}, order_by: {id: desc}, limit: 1) {
-                  id progress_pages started_at edition { pages }
+                user_book_reads(where: {finished_at: {_is_null: true}}, order_by: {id: desc}, limit: 10) {
+                  id progress_pages started_at edition { id pages reading_format_id }
                 }
               }
             }
@@ -261,7 +309,9 @@ class HardcoverTracker @Inject constructor(
             buildJsonObject { put("u", userId); put("b", bookId) },
         )
         val row = (data.obj("user_books") as? JsonArray)?.firstOrNull() as? JsonObject ?: return null
-        val read = (row.obj("user_book_reads") as? JsonArray)?.firstOrNull() as? JsonObject
+        // Listening and reading are separate reads, each on its own edition: pick the open read
+        // of the kind being pushed, so one never overwrites the other's progress.
+        val read = HardcoverParsing.openRead(row.obj("user_book_reads") as? JsonArray, audio, audioEditionId)
         return UserBook(
             id = row.int("id") ?: return null,
             statusId = row.int("status_id"),
@@ -336,6 +386,8 @@ class HardcoverTracker @Inject constructor(
         private val READ_FINISHED_ON = """query ReadFinishedOn(${'$'}ub: Int!, ${'$'}d: date!) { user_book_reads(where: {user_book_id: {_eq: ${'$'}ub}, finished_at: {_eq: ${'$'}d}}, limit: 1) { id } }"""
         private val UPDATE_READ = """mutation FinishRead(${'$'}id: Int!, ${'$'}o: DatesReadInput!) { update_user_book_read(id: ${'$'}id, object: ${'$'}o) { id error } }"""
         private val INSERT_READ = """mutation AddRead(${'$'}ub: Int!, ${'$'}o: DatesReadInput!) { insert_user_book_read(user_book_id: ${'$'}ub, user_book_read: ${'$'}o) { id error } }"""
+        private val UPDATE_LISTENING = """mutation Listened(${'$'}id: Int!, ${'$'}o: DatesReadInput!) { update_user_book_read(id: ${'$'}id, object: ${'$'}o) { id error } }"""
+        private val INSERT_LISTENING = """mutation StartListening(${'$'}ub: Int!, ${'$'}o: DatesReadInput!) { insert_user_book_read(user_book_id: ${'$'}ub, user_book_read: ${'$'}o) { id error } }"""
         const val GRAPHQL = "https://api.hardcover.app/v1/graphql"
     }
 }
@@ -370,13 +422,29 @@ internal object HardcoverParsing {
         progressPages = o.int("progress_pages"),
     )
 
+    /**
+     * The open read to update: for listening, one on an audiobook edition (or on [audioEditionId]);
+     * for reading, one that isn't. Newest first, as the query orders them.
+     */
+    fun openRead(reads: JsonArray?, audio: Boolean, audioEditionId: Int?): JsonObject? =
+        reads.orEmpty().mapNotNull { it as? JsonObject }.firstOrNull { read ->
+            val edition = read.obj("edition") as? JsonObject
+            val isAudio = edition?.int("reading_format_id") == AUDIOBOOK_FORMAT ||
+                (audioEditionId != null && audio && edition?.int("id") == audioEditionId)
+            isAudio == audio
+        }
+
+    /** Hardcover's reading format id for audiobooks. */
+    const val AUDIOBOOK_FORMAT = 2
+
     fun parseDate(value: String): LocalDate? = runCatching { LocalDate.parse(value.take(10)) }.getOrNull()
 
     /** A read's dates when it's finished: started today if it never had a start, at the last page. */
-    fun finishedReadInput(today: String, startedAt: LocalDate?, editionId: Int?, pages: Int?): JsonObject = buildJsonObject {
+    fun finishedReadInput(today: String, startedAt: LocalDate?, editionId: Int?, pages: Int?, audioSeconds: Int? = null): JsonObject = buildJsonObject {
         put("finished_at", today)
         put("started_at", startedAt?.toString() ?: today)
-        pages?.takeIf { it > 0 }?.let { put("progress_pages", it) }
+        if (audioSeconds != null && audioSeconds > 0) put("progress_seconds", audioSeconds)
+        else pages?.takeIf { it > 0 }?.let { put("progress_pages", it) }
         editionId?.let { put("edition_id", it) }
     }
 
@@ -411,6 +479,29 @@ internal object HardcoverParsing {
                 year = doc.int("release_year"),
             )
         }
+    }
+
+    /**
+     * The audiobook edition to report listening against: the one whose ASIN matches the item's,
+     * else Hardcover's default audio edition, else the most read one. Editions without a length
+     * can't take progress in seconds and are skipped.
+     */
+    fun audioEdition(book: JsonObject?, asin: String?): AudioEdition? {
+        book ?: return null
+        fun of(o: JsonObject?): AudioEdition? {
+            o ?: return null
+            val id = o.int("id") ?: return null
+            val seconds = o.int("audio_seconds")?.takeIf { it > 0 } ?: return null
+            return AudioEdition(id.toString(), seconds)
+        }
+        val default = book.obj("default_audio_edition") as? JsonObject
+        val editions = (book.obj("audio_editions") as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        val wanted = asin?.trim()?.takeIf { it.isNotEmpty() }
+        if (wanted != null) {
+            (listOfNotNull(default) + editions).firstOrNull { it.str("asin")?.trim().equals(wanted, ignoreCase = true) && of(it) != null }
+                ?.let { return of(it) }
+        }
+        return of(default) ?: editions.firstNotNullOfOrNull { of(it) }
     }
 
     fun edition(edition: JsonObject?): TrackerBook? {

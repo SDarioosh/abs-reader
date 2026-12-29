@@ -52,6 +52,7 @@ class ProgressRepositoryTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
     private lateinit var db: AppDatabase
     private lateinit var repo: ProgressRepository
+    private lateinit var listening: com.absreader.audio.ListeningRepository
     private lateinit var http: HttpClient
 
     private object StaticTokens : AbsTokenStore {
@@ -99,6 +100,10 @@ class ProgressRepositoryTest {
         )
         repo = ProgressRepository(
             db.progressDao(), db.accountDao(), accounts, ProgressSyncScheduler(context), TrackerSyncScheduler(context), ServerClock(context),
+            listening = db.listeningDao(),
+        )
+        listening = com.absreader.audio.ListeningRepository(
+            db.listeningDao(), db.accountDao(), accounts, ProgressSyncScheduler(context), TrackerSyncScheduler(context), ServerClock(context),
         )
     }
 
@@ -133,6 +138,174 @@ class ProgressRepositoryTest {
         assertEquals(0.1, db.progressDao().get(a, "seen")!!.progress, 0.0)
         assertEquals(0.7, db.progressDao().get(a, "older")!!.progress, 0.0)
         assertEquals(null, db.progressDao().get(a, "audio"))
+    }
+
+    @Test fun `finishing the audiobook doesn't finish the ebook`() = runTest {
+        val a = account("one.test")
+        db.progressDao().upsert(row(a, "both", 0.3, remoteAt = 1_000))
+        val remote = AbsMediaProgress(libraryItemId = "both", isFinished = true, currentTime = 36_000.0, duration = 36_000.0, lastUpdate = 9_000)
+        assertFalse(repo.applyRemote(a, remote))
+        assertFalse(db.progressDao().get(a, "both")!!.isFinished)
+        assertTrue(listening.applyRemote(a, remote))
+        assertTrue(db.listeningDao().get(a, "both")!!.isFinished)
+    }
+
+    @Test fun `finishing the ebook doesn't finish the audiobook`() = runTest {
+        val a = account("one.test")
+        val remote = AbsMediaProgress(
+            libraryItemId = "both", isFinished = true, ebookProgress = 1.0, ebookLocation = "epubcfi(/6/20!/4)",
+            currentTime = 600.0, duration = 36_000.0, lastUpdate = 9_000,
+        )
+        assertTrue(repo.applyRemote(a, remote))
+        assertTrue(db.progressDao().get(a, "both")!!.isFinished)
+        assertTrue(listening.applyRemote(a, remote))
+        val l = db.listeningDao().get(a, "both")!!
+        assertFalse(l.isFinished)
+        assertEquals(600.0, l.currentTime, 0.0)
+    }
+
+    @Test fun `an audiobook listened to the end doesn't finish the ebook being read`() = runTest {
+        val a = account("one.test")
+        db.progressDao().upsert(row(a, "same", 0.3, remoteAt = 1_000))
+        db.progressDao().upsert(row(a, "moved", 0.3, remoteAt = 1_000))
+        val finished = AbsMediaProgress(
+            libraryItemId = "same", isFinished = true, ebookProgress = 0.3, ebookLocation = "epubcfi(/6/4!/4)",
+            currentTime = 36_000.0, duration = 36_000.0, lastUpdate = 9_000,
+        )
+        assertFalse(repo.applyRemote(a, finished))
+        assertFalse(db.progressDao().get(a, "same")!!.isFinished)
+        // Read further on another device as well: that position is taken, the finish isn't.
+        assertTrue(repo.applyRemote(a, finished.copy(libraryItemId = "moved", ebookProgress = 0.5, ebookLocation = "epubcfi(/6/8!/4)")))
+        val moved = db.progressDao().get(a, "moved")!!
+        assertEquals(0.5, moved.progress, 0.0)
+        assertFalse(moved.isFinished)
+    }
+
+    @Test fun `reading an ebook doesn't clear the finish of its audiobook`() = runTest {
+        val a = account("one.test")
+        db.listeningDao().upsert(com.absreader.data.db.ListeningEntity(a, "listened", 36_000.0, 36_000.0, true, 1_000, 1_000, false))
+        db.progressDao().upsert(row(a, "listened", 0.4, dirty = true))
+        db.progressDao().upsert(row(a, "ebook", 0.4, dirty = true))
+        repo.pushDirty()
+        val bodies = requests.filter { it.startsWith("PATCH") }.zip(patchBodies).associate { (request, body) ->
+            request.substringAfterLast('/') to json.parseToJsonElement(body) as kotlinx.serialization.json.JsonObject
+        }
+        assertFalse("isFinished" in bodies.getValue("listened"))
+        assertEquals("false", bodies.getValue("ebook")["isFinished"].toString())
+    }
+
+    @Test fun `a listening position saved offline is pushed and never clears a finish`() = runTest {
+        val a = account("one.test")
+        answers["GET /api/me/progress/audio"] = "404"
+        listening.save(a, "audio", currentTime = 1_800.0, duration = 36_000.0, finished = false, onServer = false)
+        assertTrue(db.listeningDao().get(a, "audio")!!.dirty)
+        listening.pushDirty()
+        assertTrue("PATCH one.test /api/me/progress/audio" in requests)
+        val body = json.parseToJsonElement(patchBodies.single()).let { it as kotlinx.serialization.json.JsonObject }
+        assertEquals("1800.0", body["currentTime"].toString())
+        assertFalse("isFinished" in body)
+        assertFalse(db.listeningDao().get(a, "audio")!!.dirty)
+    }
+
+    @Test fun `a listening save that lands after signing out leaves nothing to push on the next sign-in`() = runTest {
+        val a = account("one.test")
+        db.accountDao().deleteAccountAndData(a)
+        listening.save(a, "audio", currentTime = 1_800.0, duration = 36_000.0, finished = false, onServer = false)
+        assertEquals(null, db.listeningDao().get(a, "audio"))
+        // Signed in again later: the old position isn't sent over what was listened since.
+        account("one.test")
+        listening.pushDirty()
+        assertTrue(requests.none { "/api/me/progress/audio" in it })
+    }
+
+    private fun audioRecord(time: Double, lastUpdate: Long, extra: String = "") =
+        """{"libraryItemId":"audio","currentTime":$time,"duration":36000,"lastUpdate":$lastUpdate$extra}"""
+
+    @Test fun `a position saved offline doesn't replace one listened to later elsewhere`() = runTest {
+        val a = account("one.test")
+        listening.save(a, "audio", currentTime = 3_600.0, duration = 36_000.0, finished = false, onServer = true)
+        listening.save(a, "audio", currentTime = 3_700.0, duration = 36_000.0, finished = false, onServer = false)
+        val later = db.listeningDao().get(a, "audio")!!.localUpdatedAt + 60_000
+        answers["GET /api/me/progress/audio"] = audioRecord(10_800.0, later)
+        listening.pushDirty()
+        assertTrue(patchBodies.isEmpty())
+        val row = db.listeningDao().get(a, "audio")!!
+        assertEquals(10_800.0, row.currentTime, 0.0)
+        assertFalse(row.dirty)
+    }
+
+    @Test fun `reading the ebook elsewhere doesn't throw away an offline listening position`() = runTest {
+        val a = account("one.test")
+        listening.save(a, "audio", currentTime = 3_600.0, duration = 36_000.0, finished = false, onServer = true)
+        listening.save(a, "audio", currentTime = 3_700.0, duration = 36_000.0, finished = false, onServer = false)
+        val later = db.listeningDao().get(a, "audio")!!.localUpdatedAt + 60_000
+        // The record is newer, but its listening position is the one this device sent before.
+        answers["GET /api/me/progress/audio"] = audioRecord(3_600.0, later, ""","ebookProgress":0.4""")
+        listening.pushDirty()
+        assertTrue("3700.0" in patchBodies.single())
+        assertEquals(3_700.0, db.listeningDao().get(a, "audio")!!.currentTime, 0.0)
+    }
+
+    @Test fun `audiobooks discarded or hidden elsewhere leave continue listening`() = runTest {
+        val a = account("one.test")
+        fun row(id: String) = com.absreader.data.db.ListeningEntity(a, id, 60.0, 36_000.0, false, 1_000, 1_000, false)
+        listOf("discarded", "hidden", "kept").forEach { db.listeningDao().upsert(row(it)) }
+        db.listeningDao().upsert(row("unsent").copy(dirty = true))
+        listening.syncAll(a) {
+            listOf(
+                com.absreader.sync.abs.AbsMediaProgress(libraryItemId = "hidden", currentTime = 60.0, duration = 36_000.0, lastUpdate = 2_000, hideFromContinueListening = true),
+                com.absreader.sync.abs.AbsMediaProgress(libraryItemId = "kept", currentTime = 60.0, duration = 36_000.0, lastUpdate = 1_000),
+            )
+        }
+        assertEquals(null, db.listeningDao().get(a, "discarded"))
+        assertTrue(db.listeningDao().get(a, "hidden")!!.hidden)
+        assertFalse(db.listeningDao().get(a, "kept")!!.hidden)
+        assertTrue(db.listeningDao().get(a, "unsent") != null)
+        // Listening again shows it again.
+        listening.save(a, "hidden", currentTime = 61.0, duration = 36_000.0, finished = false, onServer = true)
+        assertFalse(db.listeningDao().get(a, "hidden")!!.hidden)
+    }
+
+    @Test fun `marking a finished audiobook's ebook as not finished reaches the server`() = runTest {
+        val a = account("one.test")
+        db.listeningDao().upsert(com.absreader.data.db.ListeningEntity(a, "both", 36_000.0, 36_000.0, true, 1_000, 1_000, false))
+        repo.setFinished(a, "both", true)
+        repo.setFinished(a, "both", false)
+        repo.pushDirty()
+        val body = json.parseToJsonElement(patchBodies.last()) as kotlinx.serialization.json.JsonObject
+        assertEquals("false", body["isFinished"].toString())
+        assertFalse(db.listeningDao().get(a, "both")!!.isFinished)
+    }
+
+    @Test fun `marking a book unread forgets its listening position too`() = runTest {
+        val a = account("one.test")
+        db.listeningDao().upsert(com.absreader.data.db.ListeningEntity(a, "both", 60.0, 36_000.0, false, 1_000, 1_000, true))
+        repo.markUnread(a, "both")
+        assertEquals(null, db.listeningDao().get(a, "both"))
+    }
+
+    @Test fun `saves made while listening don't schedule a tracker sync until it's paused`() = runTest {
+        val a = account("one.test")
+        val work = WorkManager.getInstance(context)
+        fun scheduled() = work.getWorkInfosForUniqueWork("tracker-sync").get().any { !it.state.isFinished }
+        work.cancelUniqueWork("tracker-sync").result.get()
+
+        listening.setPlaying(a, "audio")
+        listening.save(a, "audio", currentTime = 15.0, duration = 36_000.0, finished = false, onServer = true)
+        listening.save(a, "audio", currentTime = 30.0, duration = 36_000.0, finished = false, onServer = true)
+        assertEquals(30.0, db.listeningDao().get(a, "audio")!!.currentTime, 0.0)
+        assertFalse(scheduled())
+
+        listening.setPlaying(a, null)
+        listening.save(a, "audio", currentTime = 31.0, duration = 36_000.0, finished = false, onServer = true)
+        assertTrue(scheduled())
+    }
+
+    @Test fun `a position the session already saved isn't pushed again`() = runTest {
+        val a = account("one.test")
+        listening.save(a, "audio", currentTime = 90.0, duration = 36_000.0, finished = false, onServer = true)
+        listening.pushDirty()
+        assertTrue(requests.none { "/api/me/progress/audio" in it })
     }
 
     @Test fun `one account's expired session doesn't stop other accounts from syncing`() = runTest {
