@@ -150,7 +150,19 @@ class AudioPlaybackService : MediaLibraryService() {
     }
 
     private fun access(controller: MediaSession.ControllerInfo): CarAccess =
-        CarControllerPolicy.access(controller.packageName, packageName, controller.isTrusted, controller.isPackageNameVerified)
+        CarControllerPolicy.access(
+            controller.packageName,
+            packageName,
+            controller.isTrusted,
+            controller.isPackageNameVerified || ownsPackage(controller.uid, controller.packageName),
+        )
+
+    /**
+     * Whether Android's uid for the caller belongs to [packageName]. Before Android 13 Media3 can't
+     * vouch for the package name a platform controller gives, but the uid comes from Android itself.
+     */
+    private fun ownsPackage(uid: Int, packageName: String): Boolean =
+        runCatching { packageManager.getPackagesForUid(uid)?.contains(packageName) == true }.getOrDefault(false)
 
     /** Brings "Continue listening" up to date with the server when a car connects, at most once a minute. */
     private fun refreshListeningSoon() {
@@ -165,9 +177,7 @@ class AudioPlaybackService : MediaLibraryService() {
      * (an empty search, "play ABS Reader") the book listened to last.
      */
     private fun start(controller: MediaSession.ControllerInfo, item: MediaItem?) {
-        // Control is enough: before Android 13 a car host browses through a verified connection
-        // but sends play requests through the platform session, whose package can't be verified.
-        if (item == null || access(controller) == CarAccess.ReadOnly) return
+        if (item == null || access(controller) != CarAccess.Full) return
         val mediaId = item.mediaId.takeIf { it != MediaItem.DEFAULT_MEDIA_ID }
         val query = item.requestMetadata.searchQuery
         // After the session's own call has returned: starting a book changes the session's player.
@@ -290,10 +300,6 @@ class AudioPlaybackService : MediaLibraryService() {
                     .setAvailableSessionCommands(withButtons(MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS))
                     .setAvailablePlayerCommands(MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS)
                     .build()
-                CarAccess.Control -> MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
-                    .setAvailableSessionCommands(withButtons(MediaSession.ConnectionResult.DEFAULT_UNTRUSTED_SESSION_COMMANDS))
-                    .setAvailablePlayerCommands(MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS)
-                    .build()
                 CarAccess.ReadOnly -> MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
                     .setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_UNTRUSTED_SESSION_COMMANDS)
                     .setAvailablePlayerCommands(MediaSession.ConnectionResult.DEFAULT_UNTRUSTED_PLAYER_COMMANDS)
@@ -410,7 +416,7 @@ class AudioPlaybackService : MediaLibraryService() {
             controller: MediaSession.ControllerInfo,
             isForPlayback: Boolean,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
-            if (isForPlayback && access(controller) != CarAccess.ReadOnly && !audio.opening) {
+            if (isForPlayback && access(controller) == CarAccess.Full && !audio.opening) {
                 scope.launch(Dispatchers.Main) { resumeTarget()?.let { audio.play(it) } }
             }
             return Futures.immediateFailedFuture(UnsupportedOperationException(HANDLED))

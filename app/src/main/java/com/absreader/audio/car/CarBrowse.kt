@@ -321,33 +321,26 @@ object CarJumps {
 enum class CarAccess {
     /** Browse and search the library, start books, use every control. */
     Full,
-    /**
-     * Play, pause, seek, the custom buttons and starting a book by its id, but no library: a car
-     * host whose package Android couldn't verify (its platform controller before Android 13).
-     */
-    Control,
     /** See what is playing and nothing more (Media3's default for controllers Android doesn't trust). */
     ReadOnly,
 }
 
 /**
- * Who may read the user's library through the media session. Media3 lets any app on the phone
- * connect to an exported media service and, by default, browse it read-only, which would hand the
- * whole library (titles, authors, covers) to any app that asks. So browsing is only for:
+ * Who may read the user's library and control playback through the media session. Media3 lets any
+ * app on the phone connect to an exported media service and, by default, see it read-only; browsing
+ * would hand the whole library (titles, authors, covers) to any app that asks. So the library and
+ * the controls are only for:
  *
  * - this app itself (the media notification and lock screen run in this process);
  * - controllers Android trusts for media ([androidx.media3.session.MediaSession.ControllerInfo.isTrusted]:
  *   the system, apps holding `MEDIA_CONTENT_CONTROL` or `STATUS_BAR_SERVICE`, and apps the user gave
  *   notification access to);
- * - the car hosts and system UI by package name, once Media3 has verified the package belongs to the
- *   calling app ([androidx.media3.session.MediaSession.ControllerInfo.isPackageNameVerified]), so
- *   another app can't borrow the name.
+ * - the car hosts and system UI by package name, once the package is known to belong to the calling
+ *   app: verified by Media3 ([androidx.media3.session.MediaSession.ControllerInfo.isPackageNameVerified]),
+ *   or, for a platform controller before Android 13, by the caller's uid. So another app can't
+ *   borrow the name, even through the platform session every connected controller is handed.
  *
- * Before Android 13 a platform controller's package can't be verified. Car hosts browse through a
- * verified connection but send play requests through the platform session, so a car host's
- * unverified controller still gets the playback controls and may start a book by its id, but not the
- * library. Everyone else gets what Media3 gives untrusted controllers, without the library: they can
- * see what is playing.
+ * Everyone else gets what Media3 gives untrusted controllers: they can see what is playing.
  * Pure, for tests.
  */
 object CarControllerPolicy {
@@ -363,7 +356,6 @@ object CarControllerPolicy {
     fun access(packageName: String, ownPackage: String, trusted: Boolean, packageVerified: Boolean): CarAccess = when {
         trusted -> CarAccess.Full
         packageVerified && (packageName == ownPackage || packageName in CAR_AND_SYSTEM_PACKAGES) -> CarAccess.Full
-        packageName in CAR_AND_SYSTEM_PACKAGES -> CarAccess.Control
         else -> CarAccess.ReadOnly
     }
 }
