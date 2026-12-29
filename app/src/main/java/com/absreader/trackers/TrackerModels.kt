@@ -28,6 +28,9 @@ data class AudioEdition(val editionId: String, val seconds: Int)
  */
 data class PushResult(val userBookId: String? = null, val readId: String? = null, val status: ReadingStatus? = null)
 
+/** A book in the user's library. */
+data class BookKey(val accountId: String, val itemId: String)
+
 sealed class TrackerException(message: String, cause: Throwable? = null) : Exception(message, cause) {
     /** The user needs to connect (or reconnect) the tracker. */
     class NotConnected(tracker: TrackerId) : TrackerException("Connect ${tracker.displayName} in Settings.")
