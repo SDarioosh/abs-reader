@@ -236,11 +236,9 @@ class LibraryViewModel @Inject constructor(
             .take(20)
             .forEach { p -> runCatching { bookRepo.cache(a.id, c.item(p.itemId)) } }
         // And audiobooks under "Continue listening" (which needs the title from the books table).
-        all.filter { com.absreader.audio.ListeningMerge.hasListening(it) && !it.isFinished && it.currentTime > 0 }
-            .sortedByDescending { it.lastUpdate }
-            .take(com.absreader.audio.ContinueListening.LIMIT)
-            .filter { bookRepo.get(a.id, it.libraryItemId) == null }
-            .forEach { p -> runCatching { bookRepo.cache(a.id, c.item(p.libraryItemId)) } }
+        com.absreader.audio.ContinueListening.fromServer(all)
+            .filter { bookRepo.get(a.id, it) == null }
+            .forEach { id -> runCatching { bookRepo.cache(a.id, c.item(id)) } }
     }
 
     fun hideFromContinueReading(itemId: String) {

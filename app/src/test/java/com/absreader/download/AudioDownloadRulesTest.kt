@@ -17,7 +17,8 @@ class AudioDownloadRulesTest {
             index = index,
             startOffset = 0.0,
             duration = duration,
-            contentUrl = "/api/items/li/file/$ino",
+            // Without a file id it's a transcoded stream, as the server sends it.
+            contentUrl = if (ino.isNullOrBlank()) "/hls/session/output.m3u8" else "/api/items/li/file/$ino",
             mimeType = mime,
             ino = ino,
             metadata = AbsFileMetadata(filename = "part$index$ext", ext = ext, size = size),
@@ -39,6 +40,15 @@ class AudioDownloadRulesTest {
         val files = AudioDownloadRules.files("a", item(listOf(track(1, null, 100.0), track(2, "", 10.0), track(3, "x", 20.0))))
         assertEquals(listOf("x"), files.map { it.ino })
         assertEquals(0.0, files.single().startOffset, 0.0)
+    }
+
+    @Test fun `servers before 2_17 give the file id only in the track's URL`() {
+        val old = AbsAudioTrack(index = 1, duration = 100.0, contentUrl = "/api/items/li/file/9876543", mimeType = "audio/mpeg")
+        val hls = AbsAudioTrack(index = 1, duration = 100.0, contentUrl = "/hls/session-id/output.m3u8", mimeType = "application/vnd.apple.mpegurl")
+        assertEquals("9876543", AudioDownloadRules.ino(old))
+        assertEquals(null, AudioDownloadRules.ino(hls))
+        assertEquals("given", AudioDownloadRules.ino(old.copy(ino = "given")))
+        assertEquals(listOf("9876543"), AudioDownloadRules.files("a", item(listOf(old, hls))).map { it.ino })
     }
 
     @Test fun `extensions are cleaned and fall back to the mime type`() {
@@ -66,6 +76,20 @@ class AudioDownloadRulesTest {
         assertEquals(100, AudioDownloadRules.percent(1200, 1000, 4, 4, 0.0))
         assertEquals(62, AudioDownloadRules.percent(0, 0, 2, 4, 0.5))
         assertEquals(-1, AudioDownloadRules.percent(0, 0, 0, 0, 0.0))
+    }
+
+    @Test fun `a file replaced on the server with another size is noticed`() {
+        assertEquals(1000L, AudioDownloadRules.responseSize(206, "bytes 400-999/1000", 600))
+        assertEquals(-1L, AudioDownloadRules.responseSize(206, "bytes 400-999/*", 600))
+        assertEquals(-1L, AudioDownloadRules.responseSize(206, null, 600))
+        assertEquals(1000L, AudioDownloadRules.responseSize(200, null, 1000))
+        assertEquals(-1L, AudioDownloadRules.responseSize(200, null, -1))
+        assertFalse(AudioDownloadRules.sizeChanged(1000, 1000))
+        assertTrue(AudioDownloadRules.sizeChanged(1000, 1200))
+        assertTrue(AudioDownloadRules.sizeChanged(1000, 800))
+        // Unknown on either side: nothing to go by.
+        assertFalse(AudioDownloadRules.sizeChanged(0, 1200))
+        assertFalse(AudioDownloadRules.sizeChanged(1000, -1))
     }
 
     @Test fun `folder names keep only safe characters`() {
