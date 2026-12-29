@@ -466,10 +466,14 @@ class AudioPlayerController @Inject constructor(
         updateShakeSensor(now)
     }
 
-    /** The accelerometer is on only while a sleep timer runs, or just after one paused playback. */
+    /**
+     * The accelerometer is on only while a sleep timer runs during playback, or just after one
+     * paused it; not while the listener has paused, so it isn't left on for hours.
+     */
     private fun updateShakeSensor(now: Long = System.currentTimeMillis()) {
+        val playing = loaded?.player?.playWhenReady == true
         val wanted = loaded != null && listeningSettings.value.shakeToResetSleep && (
-            _state.value.sleepTimer != AudioSleepTimer.Off ||
+            _state.value.sleepTimer != AudioSleepTimer.Off && playing ||
                 endedTimer != AudioSleepTimer.Off && now - endedTimerAt <= SHAKE_GRACE_MS
             )
         if (wanted) shake.start() else shake.stop()
@@ -481,6 +485,8 @@ class AudioPlayerController @Inject constructor(
         val pausedAt = current.pausedAt
         current.pausedAt = null
         listening.setPlaying(current.account.id, current.itemId)
+        // A fade cut short by a pause doesn't carry on into the next play.
+        if (!fading && current.player.volume != 1f) current.player.volume = 1f
         val s = listeningSettings.value
         if (s.autoRewind && pausedAt != null && current.player.playbackState != Player.STATE_ENDED) {
             val back = AutoRewind.seconds(nowElapsed - pausedAt)
@@ -562,8 +568,8 @@ class AudioPlayerController @Inject constructor(
             stored
         }
         if (current.player.isPlaying && timer.due(now, pos)) {
+            // The volume comes back on the next tick, once the pause has taken effect.
             current.player.pause()
-            current.player.volume = 1f
             fading = false
             endedTimer = timer
             endedTimerAt = now
