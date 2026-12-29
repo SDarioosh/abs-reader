@@ -392,7 +392,7 @@ class AudioPlayerController @Inject constructor(
         loaded = current
         current.lastLocalChangeAt = SystemClock.elapsedRealtime()
         player.addListener(listenerFor(current, player))
-        if (toCast) castTo(current, remote!!, start, playWhenReady, castToken) else showOnSession(SkipPlayer(player, this))
+        if (remote != null && toCast) castTo(current, remote, start, playWhenReady, castToken) else showOnSession(SkipPlayer(player, this))
         _state.update {
             it.copy(
                 loading = false,
@@ -652,8 +652,8 @@ class AudioPlayerController @Inject constructor(
     private fun positionOf(current: Loaded): Double {
         current.castPending?.let { return it }
         val player = current.player
-        // A receiver that stopped may forget its queue; it was last where it last reported.
-        if (current.casting && player.currentTimeline.isEmpty) return current.lastCastPosition
+        // A receiver that stopped (or finished) may forget its queue or its place: it was last where it last reported.
+        if (current.casting && (player.currentTimeline.isEmpty || player.playbackState == Player.STATE_IDLE)) return current.lastCastPosition
         val pos = current.tracks.positionOf(player.currentMediaItemIndex, player.currentPosition)
         if (current.casting) current.lastCastPosition = pos
         return pos
@@ -953,6 +953,14 @@ class AudioPlayerController @Inject constructor(
         }
     }
 
+    /** Play pressed (in the notification, on a car screen) while the receiver has stopped: load the book on it again. */
+    private fun playOnIdleReceiver(): Boolean {
+        val current = loaded ?: return false
+        if (!castIdle(current)) return false
+        recast(current, if (_state.value.finished) 0.0 else position(), play = true)
+        return true
+    }
+
     /** The receiver has stopped: nothing is loaded on it now (it never reports "ended"). */
     private fun castIdle(current: Loaded): Boolean =
         current.casting && current.castPending == null && current.player.playbackState == Player.STATE_IDLE
@@ -1016,9 +1024,8 @@ class AudioPlayerController @Inject constructor(
     /** The Cast session ended (or the receiver failed): the phone takes over, paused, where the receiver was. */
     private fun backToPhone(current: Loaded, error: String?) {
         val remote = current.player
-        val castTimeline = current.castTimeline ?: return
-        val position = current.castPending
-            ?: if (remote.currentTimeline.isEmpty) current.lastCastPosition else castTimeline.positionOf(remote.currentMediaItemIndex, remote.currentPosition)
+        if (!current.casting) return
+        val position = positionOf(current)
         stopListeningClock(current)
         current.castListener?.let(remote::removeListener)
         current.castListener = null
@@ -1131,6 +1138,11 @@ class AudioPlayerController @Inject constructor(
         override fun seekToPreviousMediaItem() = seekBack()
         override fun hasNextMediaItem() = true
         override fun hasPreviousMediaItem() = true
+
+        // A Cast receiver that stopped has nothing to resume: the book is loaded on it again.
+        override fun play() {
+            if (!controller.playOnIdleReceiver()) super.play()
+        }
 
         // The jump times from Settings, over the whole book rather than within one file.
         override fun seekBack() = controller.jumpBack()

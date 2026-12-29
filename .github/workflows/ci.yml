@@ -31,6 +31,9 @@ jobs:
             echo "::error::The foss flavor depends on Google Play Services or Firebase (see above)."
             exit 1
           fi
+          # The same search finds the Cast framework in the play build, so the check above can't pass by mistake.
+          ./gradlew -q :app:dependencies --configuration playReleaseRuntimeClasspath > play-deps.txt
+          grep -q 'com\.google\.android\.gms:play-services-cast-framework' play-deps.txt
       # Release builds shrink with R8, which the debug builds skip; built unsigned, before the key is restored.
       - name: Release builds (unsigned)
         run: ./gradlew :app:assembleFossRelease :app:assemblePlayRelease
