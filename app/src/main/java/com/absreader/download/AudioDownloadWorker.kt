@@ -193,8 +193,10 @@ class AudioDownloadWorker @AssistedInject constructor(
                 when {
                     response.code == 403 -> throw Permanent("Your account isn't allowed to download from this server.")
                     response.code == 404 -> {
-                        // The server's files changed: plan again from the item on the next try.
+                        // The server's files changed: plan again from the item on the next try, and
+                        // drop partial files, which may belong to files that are gone.
                         dao.deleteFiles(currentAccount(), currentItem())
+                        dest.parentFile?.listFiles()?.filter { it.name.endsWith(PART) }?.forEach { it.delete() }
                         throw Permanent("The server no longer has this file. Download the book again.")
                     }
                     response.code == 416 -> {
