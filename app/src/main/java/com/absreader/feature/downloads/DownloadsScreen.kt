@@ -170,7 +170,7 @@ private fun AudioDownloadItem(
     val context = LocalContext.current
     val state = row.state
     ListItem(
-        leadingContent = { BookCover(coverUrl, row.download.title, Modifier.width(48.dp)) },
+        leadingContent = { BookCover(coverUrl, row.download.title, Modifier.width(48.dp), square = true) },
         headlineContent = { Text(row.download.title) },
         supportingContent = {
             val status = when (state) {

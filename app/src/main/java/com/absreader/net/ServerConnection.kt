@@ -1,5 +1,6 @@
 package com.absreader.net
 
+import okhttp3.ConnectionPool
 import okhttp3.Interceptor
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -104,6 +105,14 @@ fun OkHttpClient.forServer(connection: ServerConnection): OkHttpClient {
     }
     return builder.build()
 }
+
+/**
+ * A client like this one with connections of its own, for audio. Over HTTP/2 every request to the
+ * server shares one connection, and a player that has buffered enough stops reading its file: a
+ * server or proxy may then hold back the answers to everything else (saving the position, loading
+ * the library) until the player reads on.
+ */
+fun OkHttpClient.withOwnConnections(): OkHttpClient = newBuilder().connectionPool(ConnectionPool()).build()
 
 /**
  * True if [this] or anything it wraps is a TLS trust failure. OkHttp tries every address of a

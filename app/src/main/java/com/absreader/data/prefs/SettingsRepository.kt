@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.absreader.sync.abs.AbsSort
 import com.absreader.ui.theme.EInk
@@ -47,6 +48,14 @@ class SettingsRepository @Inject constructor(
     suspend fun setDefaultLibraryId(accountId: String, libraryId: String?) {
         val key = stringPreferencesKey("default_library_$accountId")
         store.edit { if (libraryId == null) it.remove(key) else it[key] = libraryId }
+    }
+
+    /** Ids of the libraries whose covers are square, as last heard from the server. */
+    fun squareLibraries(accountId: String): Flow<Set<String>> =
+        store.data.map { it[stringSetPreferencesKey("square_libraries_$accountId")].orEmpty() }.distinctUntilChanged()
+
+    suspend fun setSquareLibraries(accountId: String, libraryIds: Set<String>) {
+        store.edit { it[stringSetPreferencesKey("square_libraries_$accountId")] = libraryIds }
     }
 
     val librarySort: Flow<Pair<AbsSort, Boolean>> = store.data.map { prefs ->

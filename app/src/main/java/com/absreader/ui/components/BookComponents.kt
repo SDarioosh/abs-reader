@@ -67,13 +67,15 @@ data class UiBook(
     val progress: Double? = null,
     val finished: Boolean = false,
     val downloaded: Boolean = false,
+    /** Its cover is square (audiobooks) rather than the shape of a book. */
+    val squareCover: Boolean = false,
 )
 
 @Composable
-fun BookCover(url: String?, title: String, modifier: Modifier = Modifier) {
+fun BookCover(url: String?, title: String, modifier: Modifier = Modifier, square: Boolean = false) {
     Box(
         modifier
-            .aspectRatio(2f / 3f)
+            .aspectRatio(if (square) 1f else 2f / 3f)
             .clip(RoundedCornerShape(6.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center,
@@ -147,7 +149,7 @@ fun BookTile(
             .padding(4.dp),
     ) {
         Box {
-            BookCover(book.coverUrl, book.title, Modifier.fillMaxWidth())
+            BookCover(book.coverUrl, book.title, Modifier.fillMaxWidth(), square = book.squareCover)
             Box(
                 Modifier
                     .align(Alignment.TopEnd)

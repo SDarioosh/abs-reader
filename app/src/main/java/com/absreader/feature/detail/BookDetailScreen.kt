@@ -83,6 +83,7 @@ data class BookDetailState(
     val download: DownloadState = DownloadState.Idle,
     val coverUrl: String? = null,
     val readingMs: Long = 0,
+    val squareCover: Boolean = false,
 ) {
     val title get() = item?.media?.metadata?.title ?: cached?.title ?: ""
     val format get() = item?.media?.resolvedEbookFormat ?: cached?.ebookFormat
@@ -108,6 +109,7 @@ class BookDetailViewModel @Inject constructor(
     private val listeningRepo: com.absreader.audio.ListeningRepository,
     private val player: com.absreader.audio.AudioPlayerController,
     private val audioDownloads: com.absreader.download.AudioDownloads,
+    private val settings: com.absreader.data.prefs.SettingsRepository,
 ) : ViewModel() {
 
     private val remote = MutableStateFlow<Triple<Boolean, String?, AbsLibraryItem?>>(Triple(true, null, null))
@@ -308,6 +310,8 @@ class BookDetailViewModel @Inject constructor(
             sessions.observeBookTime(account.id, id),
         ) { (loading, error, item), cached, p, d, readingMs ->
             BookDetailState(loading, error, item, cached, p, d, accounts.client(account).coverUrl(id, 800), readingMs)
+        }.combine(settings.squareLibraries(account.id)) { s, square ->
+            s.copy(squareCover = (s.item?.libraryId ?: s.cached?.libraryId) in square)
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BookDetailState())
 
@@ -498,6 +502,7 @@ fun BookDetailScreen(
                 title = {},
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 actions = {
+                    val listening by viewModel.listening.collectAsStateWithLifecycle()
                     IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         val finished = state.progress?.isFinished == true
@@ -512,7 +517,9 @@ fun BookDetailScreen(
                                 onClick = { menu = false; viewModel.hideFromContinueReading() },
                             )
                         }
-                        if (p != null && (p.isFinished || p.progress > 0)) {
+                        // Unread forgets the listening position too, which may be all there is.
+                        val listened = listening?.let { it.currentTime > 0 || it.isFinished } == true
+                        if (listened || p != null && (p.isFinished || p.progress > 0)) {
                             DropdownMenuItem(
                                 text = { Text("Mark as unread") },
                                 onClick = { menu = false; confirmUnread = true },
@@ -554,7 +561,7 @@ private fun DetailContent(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            BookCover(state.coverUrl, state.title, Modifier.width(140.dp))
+            BookCover(state.coverUrl, state.title, Modifier.width(140.dp), square = state.squareCover)
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(state.title, style = MaterialTheme.typography.headlineSmall)
                 metadata?.subtitle?.let { Text(it, style = MaterialTheme.typography.titleSmall) }

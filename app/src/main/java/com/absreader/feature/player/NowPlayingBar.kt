@@ -69,7 +69,7 @@ fun NowPlayingBar(onOpen: (itemId: String) -> Unit, modifier: Modifier = Modifie
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                BookCover(state.coverUrl, state.title ?: "", Modifier.width(32.dp))
+                BookCover(state.coverUrl, state.title ?: "", Modifier.width(40.dp), square = true)
                 Column(Modifier.weight(1f)) {
                     Text(
                         state.title ?: if (state.loading) "Loading…" else "",

@@ -11,6 +11,7 @@ import com.absreader.sync.abs.AbsProgressUpdate
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.abs
@@ -104,10 +105,22 @@ class ProgressRepository @Inject constructor(
         saveLocal(
             accountId, itemId,
             locatorJson = existing?.locatorJson,
-            progress = if (finished) 1.0 else existing?.progress ?: 0.0,
+            progress = if (finished) 1.0 else existing?.let(::positionBeforeFinish) ?: 0.0,
             ebookLocation = existing?.ebookLocation,
             isFinished = finished,
         )
+    }
+
+    /**
+     * How far [row] was read, for a book that's no longer finished: finishing it set its progress
+     * to the end, but left the place itself alone. With no place at all, it was never opened.
+     */
+    private fun positionBeforeFinish(row: ProgressEntity): Double {
+        if (!row.isFinished) return row.progress
+        val place = row.locatorJson?.let { json ->
+            runCatching { JSONObject(json).getJSONObject("locations").getDouble("totalProgression") }.getOrNull()
+        }
+        return place ?: if (row.locatorJson == null && row.ebookLocation == null) 0.0 else row.progress
     }
 
     /**

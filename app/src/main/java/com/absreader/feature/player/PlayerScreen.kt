@@ -189,7 +189,7 @@ fun PlayerScreen(itemId: String, onBack: () -> Unit, viewModel: PlayerViewModel 
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            BookCover(state.coverUrl, state.title ?: "", Modifier.width(240.dp))
+            BookCover(state.coverUrl, state.title ?: "", Modifier.width(300.dp), square = true)
             Text(
                 state.title ?: "",
                 style = MaterialTheme.typography.titleLarge,

@@ -35,6 +35,23 @@ class HeaderParserTest {
         assertTrue(!on("https://host/absolutely-not/x", "https://host/abs"))
     }
 
+    @Test fun `audio doesn't share a connection with other requests`() {
+        val server = MockWebServer()
+        repeat(2) { server.enqueue(MockResponse.Builder().body("OK").build()) }
+        server.start()
+        try {
+            val shared = OkHttpClient()
+            val audio = shared.withOwnConnections()
+            for (client in listOf(shared, audio)) {
+                client.newCall(Request.Builder().url(server.url("/")).build()).execute().use { assertEquals("OK", it.body.string()) }
+            }
+            assertEquals(1, shared.connectionPool.connectionCount())
+            assertEquals(1, audio.connectionPool.connectionCount())
+        } finally {
+            server.close()
+        }
+    }
+
     @Test fun `rejects bad lines and Authorization`() {
         assertTrue(HeaderParser.parse("no colon here").isFailure)
         assertTrue(HeaderParser.parse("Bad Name: x").isFailure)

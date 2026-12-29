@@ -78,6 +78,16 @@ data class AbsLibrary(
     val name: String,
     val mediaType: String = "book",
     val displayOrder: Int = 0,
+    val settings: AbsLibrarySettings = AbsLibrarySettings(),
+) {
+    /** The library's covers are shown square, as audiobook covers are. */
+    val squareCovers: Boolean get() = settings.coverAspectRatio == 1
+}
+
+@Serializable
+data class AbsLibrarySettings(
+    /** 1 is square; 0 is the shape of a book. */
+    val coverAspectRatio: Int = 0,
 )
 
 @Serializable
@@ -239,6 +249,8 @@ data class AbsPlaybackSession(
     val duration: Double = 0.0,
     /** Where to start, in seconds over the whole book (0 when the book was finished). */
     val currentTime: Double = 0.0,
+    /** Seconds listened in this session, as counted by the server. */
+    val timeListening: Double = 0.0,
     val chapters: List<AbsChapter> = emptyList(),
     val audioTracks: List<AbsAudioTrack> = emptyList(),
 )

@@ -75,7 +75,7 @@ class Screenshots {
         UiBook("2", "Piranesi", "Susanna Clarke", null, "epub", true, downloaded = true),
         UiBook("3", "A Wizard of Earthsea", "Ursula K. Le Guin", null, "epub", true, finished = true),
         UiBook("4", "The Dispossessed", "Ursula K. Le Guin", null, "pdf", true, progress = 0.08, downloaded = true),
-        UiBook("5", "Project Hail Mary", "Andy Weir", null, null, false),
+        UiBook("5", "Project Hail Mary", "Andy Weir", null, null, false, squareCover = true),
         UiBook("6", "Kindred", "Octavia E. Butler", null, "epub", true),
     )
 
