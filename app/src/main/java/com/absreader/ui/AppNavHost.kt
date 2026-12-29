@@ -30,6 +30,7 @@ import com.absreader.feature.downloads.DownloadsScreen
 import com.absreader.feature.library.FilteredBooksScreen
 import com.absreader.feature.library.LibraryScreen
 import com.absreader.feature.login.LoginScreen
+import com.absreader.feature.player.PlayerScreen
 import com.absreader.feature.settings.SettingsScreen
 import com.absreader.feature.stats.StatsScreen
 import com.absreader.reader.ReaderActivity
@@ -39,6 +40,7 @@ import kotlinx.serialization.Serializable
 @Serializable data class LoginRoute(val accountId: String? = null)
 @Serializable data object HomeRoute
 @Serializable data class BookRoute(val itemId: String)
+@Serializable data class PlayerRoute(val itemId: String)
 @Serializable data class ShelfRoute(val statusId: Int)
 @Serializable data class FilteredRoute(val kind: String, val id: String, val title: String, val libraryId: String? = null)
 
@@ -80,7 +82,11 @@ fun AppNavHost(startSignedIn: Boolean, nav: NavHostController = rememberNavContr
                 onBack = { nav.popBackStack() },
                 onRead = { context.startActivity(ReaderActivity.intent(context, it)) },
                 openFiltered = { kind, id, title, libraryId -> nav.navigate(FilteredRoute(kind, id, title, libraryId)) },
+                onListen = { nav.navigate(PlayerRoute(it)) },
             )
+        }
+        composable<PlayerRoute> { entry ->
+            PlayerScreen(itemId = entry.toRoute<PlayerRoute>().itemId, onBack = { nav.popBackStack() })
         }
         composable<ShelfRoute> { entry ->
             com.absreader.feature.stats.ShelfScreen(

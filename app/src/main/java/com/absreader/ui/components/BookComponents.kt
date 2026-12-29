@@ -62,6 +62,8 @@ data class UiBook(
     val coverUrl: String?,
     val format: String?,
     val supported: Boolean,
+    /** Has audio files: listenable even when there's no ebook to read. */
+    val audio: Boolean = false,
     val progress: Double? = null,
     val finished: Boolean = false,
     val downloaded: Boolean = false,
@@ -119,7 +121,11 @@ fun BookTile(
             (book.progress ?: 0.0) > 0 -> append(", ${((book.progress ?: 0.0) * 100).toInt()} percent read")
         }
         if (book.downloaded) append(", downloaded")
-        if (!book.supported) append(", ${book.format?.uppercase() ?: "audiobook"}, can't be read here")
+        when {
+            !book.supported && book.audio -> append(", audiobook")
+            !book.supported -> append(", ${book.format?.uppercase() ?: "audiobook"}, can't be read here")
+            book.audio -> append(", also an audiobook")
+        }
     }
     Column(
         modifier
@@ -152,9 +158,9 @@ fun BookTile(
                     book.downloaded -> Badge(Icons.Filled.Download, "Downloaded")
                 }
             }
-            if (!book.supported) {
+            if (!book.supported || book.audio) {
                 Text(
-                    book.format?.uppercase() ?: "AUDIO",
+                    if (book.audio) "AUDIO" else book.format?.uppercase() ?: "AUDIO",
                     style = MaterialTheme.typography.labelSmall,
                     color = Color.White,
                     modifier = Modifier

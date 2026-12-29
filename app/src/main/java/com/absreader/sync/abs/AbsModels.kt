@@ -51,6 +51,9 @@ data class AbsMediaProgress(
     val hideFromContinueListening: Boolean = false,
     val ebookLocation: String? = null,
     val ebookProgress: Double? = null,
+    /** Audiobook position and length, in seconds (0 for books never listened to). */
+    val currentTime: Double = 0.0,
+    val duration: Double = 0.0,
     val lastUpdate: Long = 0,
     val startedAt: Long = 0,
     val finishedAt: Long? = null,
@@ -193,4 +196,80 @@ data class AbsAuthor(
     val name: String,
     val numBooks: Int = 0,
     @SerialName("imagePath") val imagePath: String? = null,
+)
+
+// --- audiobook playback ---------------------------------------------------------------------
+
+/** Who is playing, so the server can close this device's older sessions and show it in stats. */
+@Serializable
+data class AbsDeviceInfo(
+    val deviceId: String,
+    val clientName: String,
+    val clientVersion: String,
+    val manufacturer: String?,
+    val model: String?,
+    val sdkVersion: Int,
+)
+
+@Serializable
+data class AbsPlayRequest(
+    val deviceInfo: AbsDeviceInfo,
+    val forceDirectPlay: Boolean,
+    val forceTranscode: Boolean,
+    /** Formats the player decodes; the server transcodes to HLS when a file isn't among them. */
+    val supportedMimeTypes: List<String>,
+    val mediaPlayer: String,
+)
+
+/** `POST /api/items/:id/play`: the tracks to stream and where the user left off. */
+@Serializable
+data class AbsPlaybackSession(
+    val id: String,
+    val libraryItemId: String,
+    val displayTitle: String? = null,
+    val displayAuthor: String? = null,
+    /** Seconds. */
+    val duration: Double = 0.0,
+    /** Where to start, in seconds over the whole book (0 when the book was finished). */
+    val currentTime: Double = 0.0,
+    val chapters: List<AbsChapter> = emptyList(),
+    val audioTracks: List<AbsAudioTrack> = emptyList(),
+)
+
+@Serializable
+data class AbsChapter(
+    val id: Int = 0,
+    /** Seconds over the whole book. */
+    val start: Double,
+    val end: Double,
+    val title: String = "",
+)
+
+@Serializable
+data class AbsAudioTrack(
+    val index: Int = 0,
+    /** Where this file starts, in seconds over the whole book. */
+    val startOffset: Double = 0.0,
+    val duration: Double = 0.0,
+    val title: String? = null,
+    /** Server-relative path; needs the bearer token. */
+    val contentUrl: String,
+    val mimeType: String? = null,
+)
+
+/** `POST /api/session/:id/sync`, which also updates the user's progress on the server. */
+@Serializable
+data class AbsSessionSync(val currentTime: Double, val timeListened: Double, val duration: Double)
+
+/**
+ * `PATCH /api/me/progress/:id` for an audiobook, when no session is open. [isFinished] is only sent
+ * as true: the server keeps one finished flag for the ebook and the audiobook, and listening
+ * mustn't clear a finish the ebook set.
+ */
+@Serializable
+data class AbsListeningUpdate(
+    val currentTime: Double,
+    val duration: Double,
+    val progress: Double,
+    val isFinished: Boolean? = null,
 )

@@ -144,4 +144,38 @@ data class TrackerLinkEntity(
     /** The review; empty clears it; null leaves it as it is. */
     val pendingReview: String? = null,
     @androidx.room.ColumnInfo(defaultValue = "0") val pendingReviewSpoilers: Boolean = false,
+    /** The tracker's audiobook edition, which listening progress is reported against. */
+    val audioEditionId: String? = null,
+    /** That edition's length in seconds. */
+    val audioSeconds: Int? = null,
+    /** When the audiobook edition was last looked up, so a book without one isn't looked up on every sync. */
+    val audioLookupAt: Long? = null,
+    /**
+     * Listening is synced as a read of its own, apart from reading ([readId], [lastPushedProgress]),
+     * so the ebook and audiobook positions never overwrite each other.
+     */
+    val audioReadId: String? = null,
+    val audioLastPushedProgress: Double? = null,
+    val audioLastPushedStatus: String? = null,
 )
+
+/** Where the user is in an audiobook, kept apart from the ebook position because ABS keeps both. */
+@Entity(tableName = "listening", primaryKeys = ["accountId", "itemId"])
+data class ListeningEntity(
+    val accountId: String,
+    val itemId: String,
+    /** Seconds over the whole book. */
+    val currentTime: Double,
+    /** The book's length in seconds. */
+    val duration: Double,
+    val isFinished: Boolean,
+    /** When this device last changed the position (epoch ms). */
+    val localUpdatedAt: Long,
+    /** `lastUpdate` of the server copy we last saw, or when this device last saved it there (epoch ms). */
+    val remoteUpdatedAt: Long,
+    /** True while a local change hasn't reached the server. */
+    val dirty: Boolean,
+) {
+    /** 0..1 over the whole book. */
+    val progress: Double get() = if (isFinished) 1.0 else if (duration > 0) (currentTime / duration).coerceIn(0.0, 1.0) else 0.0
+}

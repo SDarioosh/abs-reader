@@ -13,6 +13,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -87,6 +88,8 @@ data class BookDetailState(
     val format get() = item?.media?.resolvedEbookFormat ?: cached?.ebookFormat
     val supported get() = BookFormat.from(format) != null
     val downloaded get() = cached?.filePath != null
+    /** The item has audio files the player can stream. */
+    val hasAudio get() = (item?.media?.numTracks ?: 0) > 0 || (item?.media?.duration ?: 0.0) > 0
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -102,6 +105,8 @@ class BookDetailViewModel @Inject constructor(
     private val hardcoverService: com.absreader.trackers.hardcover.HardcoverService,
     private val trackerCredentials: com.absreader.trackers.TrackerCredentials,
     private val annotationDao: com.absreader.data.db.AnnotationDao,
+    private val listeningRepo: com.absreader.audio.ListeningRepository,
+    private val player: com.absreader.audio.AudioPlayerController,
 ) : ViewModel() {
 
     private val remote = MutableStateFlow<Triple<Boolean, String?, AbsLibraryItem?>>(Triple(true, null, null))
@@ -305,6 +310,17 @@ class BookDetailViewModel @Inject constructor(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BookDetailState())
 
+    /** Where listening stands, kept apart from reading: they go to Hardcover as separate reads. */
+    val listening: StateFlow<com.absreader.data.db.ListeningEntity?> =
+        combine(itemId, accounts.activeAccount) { id, account -> id to account }.flatMapLatest { (id, account) ->
+            if (id == null || account == null) flowOf(null) else listeningRepo.observe(account.id, id)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /** Starts (or resumes) the audiobook; the screen then opens the player. */
+    fun listen() {
+        player.play(itemId.value ?: return)
+    }
+
     fun load(id: String) {
         if (itemId.value == id) return
         itemId.value = id
@@ -332,7 +348,10 @@ class BookDetailViewModel @Inject constructor(
             try {
                 val item = client.item(id)
                 books.cache(account.id, item)
-                item.userMediaProgress?.let { progress.applyRemote(account.id, it) }
+                item.userMediaProgress?.let {
+                    progress.applyRemote(account.id, it)
+                    listeningRepo.applyRemote(account.id, it)
+                }
                 remote.value = Triple(false, null, item)
             } catch (e: CancellationException) {
                 throw e
@@ -411,6 +430,7 @@ fun BookDetailScreen(
     onBack: () -> Unit,
     onRead: (String) -> Unit,
     openFiltered: (kind: String, id: String, title: String, libraryId: String?) -> Unit,
+    onListen: (String) -> Unit = {},
     viewModel: BookDetailViewModel = hiltViewModel(),
 ) {
     LaunchedEffect(itemId) { viewModel.load(itemId) }
@@ -535,12 +555,22 @@ private fun DetailContent(
             }
         }
 
+        if (state.hasAudio) {
+            val listening by viewModel.listening.collectAsStateWithLifecycle()
+            ListenButton(listening) {
+                viewModel.listen()
+                onListen(itemId)
+            }
+        }
         if (!state.supported) {
-            Text(
-                if (state.format == null) "This item has no ebook file." else
-                    "${state.format!!.uppercase()} isn't supported yet. EPUB, PDF and CBZ are.",
-                color = MaterialTheme.colorScheme.error,
-            )
+            // An audiobook without an ebook is normal; only say so when there's nothing to play either.
+            if (state.format != null || !state.hasAudio) {
+                Text(
+                    if (state.format == null) "This item has no ebook file." else
+                        "${state.format!!.uppercase()} isn't supported yet. EPUB, PDF and CBZ are.",
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
         } else {
             ReadButtons(state, viewModel)
         }
@@ -590,6 +620,26 @@ private fun DetailContent(
                 onPostHighlights = viewModel::postHighlights,
                 onRetry = { viewModel.refreshHardcover(force = true) },
             )
+        }
+    }
+}
+
+@Composable
+private fun ListenButton(listening: com.absreader.data.db.ListeningEntity?, onClick: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (listening != null && (listening.currentTime > 0 || listening.isFinished)) {
+            LinearProgressIndicator(progress = { listening.progress.toFloat() }, modifier = Modifier.fillMaxWidth())
+            Text(
+                if (listening.isFinished) "Finished listening"
+                else "${(listening.progress * 100).toInt()}% listened · " +
+                    com.absreader.audio.formatLength(listening.duration - listening.currentTime) + " left",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        Button(onClick = onClick) {
+            Icon(Icons.Filled.Headphones, null)
+            val started = listening != null && listening.currentTime > 0 && !listening.isFinished
+            Text(if (started) "  Continue listening" else "  Listen")
         }
     }
 }

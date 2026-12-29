@@ -111,7 +111,29 @@ class MigrationTest {
         }
     }
 
+    @Test fun `v6 to v7 keeps links and adds listening positions and audiobook editions`() {
+        helper.createDatabase(DB7, 6).use { db ->
+            db.execSQL(
+                """INSERT INTO tracker_links (accountId, itemId, tracker, remoteBookId, title, enabled, matchedAutomatically,
+                   ratingPending, pendingReviewSpoilers) VALUES ('a', 'i', 'Hardcover', '427578', 'Dune', 1, 0, 0, 0)"""
+            )
+        }
+        helper.runMigrationsAndValidate(DB7, 7, true).use { db ->
+            db.query("SELECT title, audioEditionId, audioSeconds, audioLookupAt FROM tracker_links").use { c ->
+                c.moveToFirst()
+                assertEquals("Dune", c.getString(0))
+                assertTrue(c.isNull(1) && c.isNull(2) && c.isNull(3))
+            }
+            db.execSQL(
+                """INSERT INTO listening (accountId, itemId, currentTime, duration, isFinished, localUpdatedAt, remoteUpdatedAt, dirty)
+                   VALUES ('a', 'i', 61.5, 3600, 0, 1, 2, 1)"""
+            )
+            db.query("SELECT currentTime FROM listening").use { c -> c.moveToFirst(); assertEquals(61.5, c.getDouble(0), 0.0) }
+        }
+    }
+
     private companion object {
+        const val DB7 = "migration-test-7"
         const val DB6 = "migration-test-6"
         const val DB5 = "migration-test-5"
         const val DB4 = "migration-test-4"

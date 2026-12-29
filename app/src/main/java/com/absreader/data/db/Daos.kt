@@ -50,10 +50,14 @@ interface AccountDao {
     @Query("DELETE FROM progress WHERE accountId = :id")
     suspend fun deleteProgress(id: String)
 
+    @Query("DELETE FROM listening WHERE accountId = :id")
+    suspend fun deleteListening(id: String)
+
     /** Annotations and reading stats are kept: they exist only on this device and return on sign-in. */
     @androidx.room.Transaction
     suspend fun deleteAccountAndData(id: String) {
         deleteProgress(id)
+        deleteListening(id)
         deleteBooks(id)
         delete(id)
     }
@@ -299,4 +303,28 @@ interface TrackerLinkDao {
 
     @Query("DELETE FROM tracker_links WHERE tracker = :tracker")
     suspend fun deleteAllFor(tracker: String)
+}
+
+@Dao
+interface ListeningDao {
+    @Query("SELECT * FROM listening WHERE accountId = :accountId AND itemId = :itemId")
+    suspend fun get(accountId: String, itemId: String): ListeningEntity?
+
+    @Query("SELECT * FROM listening WHERE accountId = :accountId AND itemId = :itemId")
+    fun observe(accountId: String, itemId: String): Flow<ListeningEntity?>
+
+    @Query("SELECT * FROM listening WHERE dirty = 1")
+    suspend fun getDirty(): List<ListeningEntity>
+
+    @Upsert
+    suspend fun upsert(listening: ListeningEntity)
+
+    /** Clears the dirty flag only if nothing changed locally since the push started. */
+    @Query(
+        """
+        UPDATE listening SET dirty = 0, remoteUpdatedAt = :remoteUpdatedAt
+        WHERE accountId = :accountId AND itemId = :itemId AND localUpdatedAt = :pushedLocalUpdatedAt AND dirty = 1
+        """
+    )
+    suspend fun markPushed(accountId: String, itemId: String, pushedLocalUpdatedAt: Long, remoteUpdatedAt: Long)
 }

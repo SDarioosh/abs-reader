@@ -142,6 +142,48 @@ class AbsClient(
         }
     }
 
+    /** Saves an audiobook position without a playback session (offline listening caught up later). */
+    suspend fun updateListening(itemId: String, update: AbsListeningUpdate) {
+        authed<Unit> {
+            method = HttpMethod.Patch
+            path("/api/me/progress/$itemId")
+            contentType(ContentType.Application.Json)
+            setBody(update)
+        }
+    }
+
+    /**
+     * Opens a playback session for an audiobook. The server closes this device's older sessions
+     * and answers with the tracks to stream and the position to start from.
+     */
+    suspend fun startPlayback(itemId: String, request: AbsPlayRequest): AbsPlaybackSession = authed {
+        method = HttpMethod.Post
+        path("/api/items/$itemId/play")
+        contentType(ContentType.Application.Json)
+        setBody(request)
+    }
+
+    /** Reports the position and time listened since the last sync; the server saves the progress. */
+    suspend fun syncSession(sessionId: String, sync: AbsSessionSync) {
+        authed<Unit> {
+            method = HttpMethod.Post
+            path("/api/session/$sessionId/sync")
+            contentType(ContentType.Application.Json)
+            setBody(sync)
+        }
+    }
+
+    suspend fun closeSession(sessionId: String, sync: AbsSessionSync?) {
+        authed<Unit> {
+            method = HttpMethod.Post
+            path("/api/session/$sessionId/close")
+            if (sync != null) {
+                contentType(ContentType.Application.Json)
+                setBody(sync)
+            }
+        }
+    }
+
     /**
      * Deletes a progress record, which returns the book to unread on every device. Takes the
      * record's own id ([AbsMediaProgress.id]), not the library item id.

@@ -139,6 +139,11 @@ dependencies {
     implementation(libs.readium.adapter.pdfium)
     implementation(libs.readium.navigator.media.tts)
     implementation(libs.media3.session)
+    // Audiobook playback: streams the server's files with the account's own HTTP client
+    // (custom headers, trusted certificates), and HLS when the server transcodes.
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.exoplayer.hls)
+    implementation(libs.media3.datasource.okhttp)
     implementation(libs.socketio.client) {
         // Android ships org.json.
         exclude(group = "org.json", module = "json")

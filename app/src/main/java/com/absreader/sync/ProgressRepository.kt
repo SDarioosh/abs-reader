@@ -169,7 +169,12 @@ class ProgressRepository @Inject constructor(
 
     private suspend fun applyLocked(accountId: String, remote: AbsMediaProgress, local: ProgressEntity?): Boolean {
         if (remote.episodeId != null) return false
-        val hasEbookData = remote.ebookLocation != null || (remote.ebookProgress ?: 0.0) > 0.0 || remote.isFinished
+        val hasEbookPosition = remote.ebookLocation != null || (remote.ebookProgress ?: 0.0) > 0.0
+        // The server keeps one finished flag for an item's ebook and audiobook. A finish on a record
+        // with only a listening position is the audiobook's: the ebook stays as it is, so the two go
+        // to Hardcover as separate reads.
+        val audiobookFinish = remote.isFinished && !hasEbookPosition && (remote.duration > 0 || remote.currentTime > 0)
+        val hasEbookData = hasEbookPosition || (remote.isFinished && !audiobookFinish)
         if (!hasEbookData) return false
         val pushes = recentPushes(accountId, remote.libraryItemId, clock.now(ClockOffsets.serverOf(accountId)))
         return when (ProgressMerge.decide(local, remote, pushes)) {

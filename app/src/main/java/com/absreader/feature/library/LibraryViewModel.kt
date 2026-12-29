@@ -96,6 +96,7 @@ internal fun AbsLibraryItem.toUiBook(
         coverUrl = client?.coverUrl(id),
         format = format,
         supported = BookFormat.from(format) != null,
+        audio = (media.numTracks ?: 0) > 0 || (media.duration ?: 0.0) > 0,
         progress = p?.progress,
         finished = p?.isFinished == true,
         downloaded = id in downloaded,
@@ -269,7 +270,7 @@ class LibraryViewModel @Inject constructor(
                         _state.update { it.copy(items = results, total = results.size, page = 0, loading = false) }
                     }
                     s.mode == LibraryMode.Books -> {
-                        val page = c.libraryItems(libraryId, 0, sort = s.sort, descending = s.descending)
+                        val page = c.libraryItems(libraryId, 0, sort = s.sort, descending = s.descending, filter = null)
                         _state.update { it.copy(items = page.results, total = page.total, page = 0, loading = false) }
                     }
                     s.mode == LibraryMode.Series -> {
@@ -297,7 +298,7 @@ class LibraryViewModel @Inject constructor(
         _state.update { it.copy(loadingMore = true) }
         moreJob = viewModelScope.launch {
             try {
-                val page = c.libraryItems(libraryId, s.page + 1, sort = s.sort, descending = s.descending)
+                val page = c.libraryItems(libraryId, s.page + 1, sort = s.sort, descending = s.descending, filter = null)
                 _state.update { st ->
                     // Appending a page of a different library or sort order would mix two lists.
                     if (st.libraryId != s.libraryId || st.sort != s.sort || st.descending != s.descending ||
