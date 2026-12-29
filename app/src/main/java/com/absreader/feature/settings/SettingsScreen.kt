@@ -191,8 +191,9 @@ class SettingsViewModel @Inject constructor(
         // Downloads still running would write files for an account that no longer exists.
         downloads.cancelAll(account.id)
         audioDownloads.cancelAll(account.id)
-        // Its downloaded audiobooks are about to be deleted.
-        player.stopIfAccount(account.id)
+        // Its downloaded audiobooks are about to be deleted. Waits for the last position, so the
+        // push below sends it instead of it being saved after the account's data is gone.
+        player.stopForAccount(account.id)
         // Signing out deletes local progress: push page turns and listening that haven't synced yet first.
         kotlinx.coroutines.withTimeoutOrNull(5_000) {
             runCatching { progress.pushDirty() }

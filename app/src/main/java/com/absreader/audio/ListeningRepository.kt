@@ -94,6 +94,9 @@ class ListeningRepository @Inject constructor(
      * is left to push; otherwise a push is scheduled. Hardcover is updated on its own schedule.
      */
     suspend fun save(accountId: String, itemId: String, currentTime: Double, duration: Double, finished: Boolean, onServer: Boolean) {
+        // A save that lands after the account signed out would leave a row that its next sign-in
+        // pushes over the server's newer position.
+        if (accountDao.get(accountId) == null) return
         mutex.withLock {
             val now = clock.now(ClockOffsets.serverOf(accountId))
             val old = dao.get(accountId, itemId)

@@ -45,6 +45,17 @@ class ListeningPolicyTest {
         assertEquals(listOf("listening", "unknown length"), ordered.map { it.itemId })
     }
 
+    @Test fun `audiobooks whose ebook is finished still get their titles for the row`() {
+        val all = listOf(
+            com.absreader.sync.abs.AbsMediaProgress(libraryItemId = "ebook read", isFinished = true, ebookProgress = 1.0, currentTime = 600.0, duration = 36_000.0, lastUpdate = 3),
+            com.absreader.sync.abs.AbsMediaProgress(libraryItemId = "listened", isFinished = true, currentTime = 36_000.0, duration = 36_000.0, lastUpdate = 4),
+            com.absreader.sync.abs.AbsMediaProgress(libraryItemId = "ebook only", ebookProgress = 0.4, lastUpdate = 5),
+            com.absreader.sync.abs.AbsMediaProgress(libraryItemId = "listening", currentTime = 60.0, duration = 36_000.0, lastUpdate = 2),
+        )
+        assertEquals(listOf("ebook read", "listening"), ContinueListening.fromServer(all))
+        assertEquals(listOf("ebook read"), ContinueListening.fromServer(all, limit = 1))
+    }
+
     @Test fun `ties go by title and the row is capped`() {
         val rows = (1..30).map { row("i$it", 1.0, 7, 7, title = "Book %02d".format(31 - it)) }
         val ordered = ContinueListening.order(rows, limit = 3)

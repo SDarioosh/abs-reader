@@ -6,6 +6,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- Audiobook downloads run as a foreground service so long books aren't stopped halfway. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Android 13+: the download's progress notification, asked for when a download starts. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Keeps the CPU and Wi-Fi awake while an audiobook streams with the screen off. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Installing app updates downloaded from GitHub releases; the user grants it in system settings. -->
