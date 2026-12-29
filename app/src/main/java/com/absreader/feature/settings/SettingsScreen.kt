@@ -94,7 +94,7 @@ class SettingsViewModel @Inject constructor(
     val streamOnMobileData = settings.streamOnMobileData.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
     fun setStreamOnMobileData(enabled: Boolean) = viewModelScope.launch { settings.setStreamOnMobileData(enabled) }
 
-    val listening = settings.listeningSettings.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), com.absreader.data.prefs.ListeningSettings())
+    val listeningSettings = settings.listeningSettings.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), com.absreader.data.prefs.ListeningSettings())
     fun updateListening(transform: (com.absreader.data.prefs.ListeningSettings) -> com.absreader.data.prefs.ListeningSettings) =
         viewModelScope.launch { settings.updateListeningSettings(transform) }
 
@@ -777,7 +777,7 @@ private fun <T> ChoiceDialog(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ListeningSettingsRows(viewModel: SettingsViewModel) {
-    val listening by viewModel.listening.collectAsStateWithLifecycle()
+    val listening by viewModel.listeningSettings.collectAsStateWithLifecycle()
     var pickBack by remember { mutableStateOf(false) }
     var pickForward by remember { mutableStateOf(false) }
     var pickLength by remember { mutableStateOf(false) }
