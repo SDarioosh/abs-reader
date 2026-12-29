@@ -1,0 +1,3 @@
+• Books the app adds to Hardcover now get your progress instead of staying at 0h 0m.
+• "Update now" on a book's page sends just that book, so Hardcover is less likely to limit requests.
+• If Hardcover does limit requests, the app waits and then sends only the books that are left.
