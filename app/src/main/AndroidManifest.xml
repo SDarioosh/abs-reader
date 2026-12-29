@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- Keeps the CPU and Wi-Fi awake while an audiobook streams with the screen off. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- A short buzz when a shake starts the sleep timer again. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Installing app updates downloaded from GitHub releases; the user grants it in system settings. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
@@ -68,6 +70,18 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/continue_reading_widget" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.AudiobookWidgetReceiver"
+            android:exported="true"
+            android:label="Audiobook">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/audiobook_widget" />
         </receiver>
 
         <receiver

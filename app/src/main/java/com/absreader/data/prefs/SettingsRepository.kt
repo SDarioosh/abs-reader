@@ -133,6 +133,16 @@ class SettingsRepository @Inject constructor(
         store.edit { it[STREAM_ON_MOBILE_DATA] = enabled }
     }
 
+    /** The audiobook player's settings ([ListeningSettings]). */
+    val listeningSettings: Flow<ListeningSettings> = store.data.map { it.listeningSettings() }.distinctUntilChanged()
+
+    suspend fun updateListeningSettings(transform: (ListeningSettings) -> ListeningSettings) {
+        store.edit { prefs -> prefs[LISTENING] = json.encodeToString(transform(prefs.listeningSettings())) }
+    }
+
+    private fun Preferences.listeningSettings(): ListeningSettings =
+        this[LISTENING]?.let { runCatching { json.decodeFromString<ListeningSettings>(it) }.getOrNull() } ?: ListeningSettings()
+
     private fun Preferences.readerSettings(): ReaderSettings =
         this[READER]?.let { runCatching { json.decodeFromString<ReaderSettings>(it) }.getOrNull() } ?: ReaderSettings()
 
@@ -150,5 +160,6 @@ class SettingsRepository @Inject constructor(
         val SLEEP_COVER_FOLDER = stringPreferencesKey("sleep_cover_folder")
         val AUDIO_DOWNLOAD_WIFI_ONLY = booleanPreferencesKey("audio_download_wifi_only")
         val STREAM_ON_MOBILE_DATA = booleanPreferencesKey("stream_on_mobile_data")
+        val LISTENING = stringPreferencesKey("listening_settings")
     }
 }

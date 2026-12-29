@@ -227,3 +227,27 @@ data class AudioFileEntity(
     /** True once the whole file is on the device. */
     val done: Boolean,
 )
+
+/**
+ * An audiobook bookmark. Audiobookshelf keeps bookmarks on the user and tells them apart by item and
+ * time, so [time] is part of the key. [pending] is a change made here that hasn't reached the
+ * server: [BookmarkEntity.CREATE], [BookmarkEntity.RENAME] or [BookmarkEntity.DELETE]; null once
+ * it's in step with the server.
+ */
+@Entity(tableName = "bookmarks", primaryKeys = ["accountId", "itemId", "time"])
+data class BookmarkEntity(
+    val accountId: String,
+    val itemId: String,
+    /** Seconds into the book. */
+    val time: Double,
+    val title: String,
+    /** Epoch ms. */
+    val createdAt: Long,
+    val pending: String? = null,
+) {
+    companion object {
+        const val CREATE = "create"
+        const val RENAME = "rename"
+        const val DELETE = "delete"
+    }
+}

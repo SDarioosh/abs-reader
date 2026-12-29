@@ -16,6 +16,7 @@ class ProgressSyncWorker @AssistedInject constructor(
     private val progress: ProgressRepository,
     private val accounts: AccountRepository,
     private val listening: com.absreader.audio.ListeningRepository,
+    private val bookmarks: com.absreader.audio.BookmarkRepository,
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result = try {
@@ -26,8 +27,14 @@ class ProgressSyncWorker @AssistedInject constructor(
         } catch (e: AbsException) {
             e
         }
-        listening.pushDirty()
-        readingError?.let { throw it }
+        val listeningError = try {
+            listening.pushDirty()
+            null
+        } catch (e: AbsException) {
+            e
+        }
+        bookmarks.pushDirty()
+        (readingError ?: listeningError)?.let { throw it }
         if (inputData.getBoolean(KEY_PULL, false)) {
             accounts.activeClient()?.let { (account, client) ->
                 listening.applyRemoteAll(account.id, progress.pullAll(account.id, client))

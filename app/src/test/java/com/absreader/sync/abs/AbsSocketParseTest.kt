@@ -35,6 +35,20 @@ class AbsSocketParseTest {
         assertEquals(emptyList<AbsMediaProgress>(), AbsSocket.parseUserProgress(json, "nope"))
     }
 
+    @Test fun `parses bookmarks from user_updated, and none when the payload has no list`() {
+        val payload = JSONObject(
+            """{"id":"u","bookmarks":[
+               {"libraryItemId":"a","time":61,"title":"The duel","createdAt":5},
+               {"libraryItemId":"b","time":12.5,"title":"Quote"},
+               {"title":"no item"}]}"""
+        )
+        val bookmarks = AbsSocket.parseUserBookmarksOrNull(json, payload)!!
+        assertEquals(listOf("a" to 61.0, "b" to 12.5), bookmarks.map { it.libraryItemId to it.time })
+        assertEquals("The duel", bookmarks.first().title)
+        assertNull(AbsSocket.parseUserBookmarksOrNull(json, JSONObject("""{"id":"u","mediaProgress":[]}""")))
+        assertEquals(emptyList<AbsBookmark>(), AbsSocket.parseUserBookmarksOrNull(json, JSONObject("""{"bookmarks":[]}""")))
+    }
+
     @Test fun `an empty user_updated list is a real empty list`() {
         assertEquals(emptyList<AbsMediaProgress>(), AbsSocket.parseUserProgressOrNull(json, JSONObject("""{"mediaProgress":[]}""")))
         assertEquals(null, AbsSocket.parseUserProgressOrNull(json, JSONObject("""{"id":"u"}""")))

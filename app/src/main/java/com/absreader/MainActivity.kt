@@ -1,5 +1,7 @@
 package com.absreader
 
+import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -49,18 +51,53 @@ class MainViewModel @Inject constructor(
 class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
 
+    @Inject lateinit var player: com.absreader.audio.AudioPlayerController
+
+    /** An audiobook to open in the player, from the audiobook widget. */
+    private val playerRequest = MutableStateFlow<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) handlePlayerIntent(intent)
         setContent {
             val signedIn by viewModel.signedIn.collectAsStateWithLifecycle()
             val theme by viewModel.appTheme.collectAsStateWithLifecycle()
             val dynamic by viewModel.dynamicColor.collectAsStateWithLifecycle()
             val eink by viewModel.einkMode.collectAsStateWithLifecycle()
+            val openPlayer by playerRequest.collectAsStateWithLifecycle()
             AbsReaderTheme(theme, dynamic, eink) {
-                signedIn?.let { AppNavHost(startSignedIn = it) }
+                signedIn?.let {
+                    AppNavHost(startSignedIn = it, playerRequest = openPlayer, onPlayerRequestHandled = { playerRequest.value = null })
+                }
                 com.absreader.update.UpdateDialogHost(viewModel.updater)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handlePlayerIntent(intent)
+    }
+
+    private fun handlePlayerIntent(intent: Intent?) {
+        val itemId = intent?.getStringExtra(EXTRA_PLAYER_ITEM) ?: return
+        if (intent.getBooleanExtra(EXTRA_PLAY, false)) player.play(itemId)
+        playerRequest.value = itemId
+        intent.removeExtra(EXTRA_PLAYER_ITEM)
+    }
+
+    companion object {
+        private const val EXTRA_PLAYER_ITEM = "com.absreader.extra.PLAYER_ITEM"
+        private const val EXTRA_PLAY = "com.absreader.extra.PLAY"
+
+        /** Opens the app on the player for [itemId], starting it when [play]. */
+        fun playerIntent(context: Context, itemId: String, play: Boolean): Intent =
+            Intent(context, MainActivity::class.java)
+                // Each book and button its own intent, so the widget's buttons don't share one.
+                .setData(android.net.Uri.parse("absreader://player/${android.net.Uri.encode(itemId)}?play=$play"))
+                .putExtra(EXTRA_PLAYER_ITEM, itemId)
+                .putExtra(EXTRA_PLAY, play)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     }
 }

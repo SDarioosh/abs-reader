@@ -171,6 +171,8 @@ data class AbsMeResponse(
     val id: String,
     val username: String,
     val mediaProgress: List<AbsMediaProgress> = emptyList(),
+    /** Null when the server left them out, so that isn't taken as "no bookmarks". */
+    val bookmarks: List<AbsBookmark>? = null,
 )
 
 @Serializable
@@ -280,3 +282,17 @@ data class AbsListeningUpdate(
     val progress: Double,
     val isFinished: Boolean? = null,
 )
+
+/** An audiobook bookmark, as the server keeps it on the user (`user.bookmarks`). */
+@Serializable
+data class AbsBookmark(
+    val libraryItemId: String,
+    /** Seconds into the book. */
+    val time: Double,
+    val title: String = "",
+    val createdAt: Long = 0,
+)
+
+/** Body of `POST` and `PATCH /api/me/item/:id/bookmark`; a rename sends the same time. */
+@Serializable
+data class AbsBookmarkRequest(val time: Double, val title: String)

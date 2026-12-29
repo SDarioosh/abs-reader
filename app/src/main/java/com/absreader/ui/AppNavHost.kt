@@ -46,8 +46,19 @@ import kotlinx.serialization.Serializable
 @Serializable data class FilteredRoute(val kind: String, val id: String, val title: String, val libraryId: String? = null)
 
 @Composable
-fun AppNavHost(startSignedIn: Boolean, nav: NavHostController = rememberNavController()) {
+fun AppNavHost(
+    startSignedIn: Boolean,
+    nav: NavHostController = rememberNavController(),
+    /** An audiobook to open in the player (from the widget); [onPlayerRequestHandled] once it's open. */
+    playerRequest: String? = null,
+    onPlayerRequestHandled: () -> Unit = {},
+) {
     val context = LocalContext.current
+    androidx.compose.runtime.LaunchedEffect(playerRequest) {
+        if (playerRequest == null) return@LaunchedEffect
+        if (startSignedIn) nav.navigate(PlayerRoute(playerRequest)) { launchSingleTop = true }
+        onPlayerRequestHandled()
+    }
     NavHost(nav, startDestination = if (startSignedIn) HomeRoute else LoginRoute()) {
         composable<LoginRoute> { entry ->
             val reauthId = entry.toRoute<LoginRoute>().accountId

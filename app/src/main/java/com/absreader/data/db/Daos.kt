@@ -53,6 +53,9 @@ interface AccountDao {
     @Query("DELETE FROM listening WHERE accountId = :id")
     suspend fun deleteListening(id: String)
 
+    @Query("DELETE FROM bookmarks WHERE accountId = :id")
+    suspend fun deleteBookmarks(id: String)
+
     @Query("DELETE FROM audio_files WHERE accountId = :id")
     suspend fun deleteAudioFiles(id: String)
 
@@ -68,6 +71,7 @@ interface AccountDao {
     suspend fun deleteAccountAndData(id: String) {
         deleteProgress(id)
         deleteListening(id)
+        deleteBookmarks(id)
         deleteAudioFiles(id)
         deleteAudioDownloads(id)
         deleteBooks(id)
@@ -422,5 +426,37 @@ interface AudioDownloadDao {
     suspend fun delete(accountId: String, itemId: String) {
         deleteFiles(accountId, itemId)
         deleteDownload(accountId, itemId)
+    }
+}
+
+@Dao
+interface BookmarkDao {
+    /** The item's bookmarks in book order, without those waiting to be deleted on the server. */
+    @Query("SELECT * FROM bookmarks WHERE accountId = :accountId AND itemId = :itemId AND (pending IS NULL OR pending != 'delete') ORDER BY time")
+    fun observe(accountId: String, itemId: String): Flow<List<BookmarkEntity>>
+
+    @Query("SELECT * FROM bookmarks WHERE accountId = :accountId")
+    suspend fun getAll(accountId: String): List<BookmarkEntity>
+
+    @Query("SELECT * FROM bookmarks WHERE accountId = :accountId AND itemId = :itemId AND time = :time")
+    suspend fun get(accountId: String, itemId: String, time: Double): BookmarkEntity?
+
+    @Query("SELECT * FROM bookmarks WHERE pending IS NOT NULL")
+    suspend fun getPending(): List<BookmarkEntity>
+
+    @Upsert
+    suspend fun upsert(bookmark: BookmarkEntity)
+
+    @Upsert
+    suspend fun upsertAll(bookmarks: List<BookmarkEntity>)
+
+    @Query("DELETE FROM bookmarks WHERE accountId = :accountId AND itemId = :itemId AND time = :time")
+    suspend fun delete(accountId: String, itemId: String, time: Double)
+
+    /** Applies a merge with the server's list in one go. */
+    @androidx.room.Transaction
+    suspend fun apply(upserts: List<BookmarkEntity>, deletes: List<BookmarkEntity>) {
+        deletes.forEach { delete(it.accountId, it.itemId, it.time) }
+        if (upserts.isNotEmpty()) upsertAll(upserts)
     }
 }

@@ -26,6 +26,7 @@ import com.absreader.MainActivity
 import com.absreader.data.AccountRepository
 import com.absreader.data.BookRepository
 import com.absreader.data.db.AccountEntity
+import com.absreader.data.prefs.ListeningSettings
 import com.absreader.data.prefs.SettingsRepository
 import com.absreader.di.ApplicationScope
 import com.absreader.download.AudioDownloads
@@ -46,9 +47,14 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -58,7 +64,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.time.ZonedDateTime
 import java.util.UUID
+import kotlin.math.abs
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -66,6 +74,8 @@ import javax.inject.Singleton
 data class AudioState(
     val active: Boolean = false,
     val loading: Boolean = false,
+    /** The account the loaded book belongs to. */
+    val accountId: String? = null,
     val itemId: String? = null,
     val title: String? = null,
     val author: String? = null,
@@ -108,10 +118,27 @@ class AudioPlayerController @Inject constructor(
     private val tts: TtsController,
     private val downloads: AudioDownloads,
     private val settings: SettingsRepository,
+    private val bookmarks: BookmarkRepository,
     @ApplicationScope private val background: CoroutineScope,
 ) {
     private val main = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs = app.getSharedPreferences("audio_player", Context.MODE_PRIVATE)
+
+    /** The player's settings: jump times, rewind after a pause, the sleep timer extras. */
+    val listeningSettings: StateFlow<ListeningSettings> =
+        settings.listeningSettings.stateIn(main, SharingStarted.Eagerly, ListeningSettings())
+
+    private val shake = ShakeSensor(app, ::onShake)
+
+    /** The timer that last paused playback, and when (wall clock), so a shake soon after can start it again. */
+    private var endedTimer: AudioSleepTimer = AudioSleepTimer.Off
+    private var endedTimerAt = 0L
+
+    /** When the user last turned off an automatic sleep timer (epoch ms), so it stays off for the night. */
+    private var autoSleepDismissedAt: Long? = null
+
+    /** Wall clock of the last tick, to hold a minutes timer while paused. */
+    private var lastTickAt = 0L
 
     private val _state = MutableStateFlow(AudioState(speed = prefs.getFloat(KEY_SPEED, 1f)))
     val state: StateFlow<AudioState> = _state.asStateFlow()
@@ -141,12 +168,33 @@ class AudioPlayerController @Inject constructor(
         var lastSyncAt = 0L
         /** False once the server has dropped the session (e.g. it restarted): positions go by progress instead. */
         var sessionOpen = serverSession != null
+        /** When the listener paused (elapsed realtime), for the rewind on resume; null while playing. */
+        var pausedAt: Long? = null
+        /** When this device last moved or saved the position (elapsed realtime), so its own echo from the server isn't taken as news. */
+        var lastLocalChangeAt = 0L
     }
 
     private var loaded: Loaded? = null
     private var openJob: Job? = null
     private var ticker: Job? = null
     private val syncMutex = Mutex()
+
+    init {
+        main.launch { listening.remoteChanges.collect(::onRemoteChange) }
+        // The home-screen widget follows the book, playing or paused, and its progress by the percent.
+        main.launch {
+            state.map { WidgetKey(if (it.active) it.itemId else null, it.title, it.playing, it.loading, it.error != null, it.percent()) }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { com.absreader.widget.AudiobookWidget.refreshSoon(app, background) }
+        }
+        // A sleep timer started before the setting was turned off stops listening for shakes.
+        main.launch { listeningSettings.collect { updateShakeSensor() } }
+    }
+
+    private data class WidgetKey(val itemId: String?, val title: String?, val playing: Boolean, val loading: Boolean, val error: Boolean, val percent: Int)
+
+    private fun AudioState.percent(): Int = if (duration > 0) (position / duration * 100).toInt() else 0
 
     /** Plays [itemId], opening it first unless it's what is already loaded. */
     fun play(itemId: String) {
@@ -171,7 +219,7 @@ class AudioPlayerController @Inject constructor(
         // One thing speaks at a time: read-aloud stops when an audiobook starts.
         if (tts.state.value.active) tts.stop()
         release(closeOnServer = true)
-        _state.value = AudioState(active = true, loading = true, itemId = itemId, speed = _state.value.speed)
+        _state.value = AudioState(active = true, loading = true, itemId = itemId, speed = _state.value.speed, sleepTimer = carriedSleepTimer())
         val (account, client) = accounts.activeClient() ?: return fail(itemId, "Sign in to listen.")
         val okHttp = accounts.okHttp(account).newBuilder().addInterceptor(AbsBearerInterceptor(client)).build()
         val download = downloads.playable(account.id, itemId)
@@ -259,14 +307,16 @@ class AudioPlayerController @Inject constructor(
 
         val current = Loaded(account, client, itemId, serverSession, timeline, player, local = download != null)
         loaded = current
+        current.lastLocalChangeAt = SystemClock.elapsedRealtime()
         player.addListener(listenerFor(current))
-        _session.value = MediaSession.Builder(app, SkipPlayer(player))
+        _session.value = MediaSession.Builder(app, SkipPlayer(player, this))
             .setId("audio-$itemId-${System.nanoTime()}")
             .setSessionActivity(sessionActivity())
             .build()
         _state.update {
             it.copy(
                 loading = false,
+                accountId = account.id,
                 local = download != null,
                 title = title,
                 author = author,
@@ -277,13 +327,20 @@ class AudioPlayerController @Inject constructor(
                 chapterIndex = timeline.chapterIndexAt(start),
             )
         }
-        app.startService(Intent(app, AudioPlaybackService::class.java))
+        // Started from a widget with the app in the background, Android may refuse; the session
+        // service then starts with the notification once playback starts.
+        runCatching { app.startService(Intent(app, AudioPlaybackService::class.java)) }
+        if (playWhenReady) onPlaybackStarted(current)
+        lastTickAt = System.currentTimeMillis()
         ticker = main.launch {
             while (isActive) {
-                delay(1_000)
+                // Faster while the sound fades out before the sleep timer pauses.
+                delay(if (fading) 250 else 1_000)
                 tick(current)
             }
         }
+        // The book's bookmarks from other devices, and any made here offline.
+        background.launch { runCatching { bookmarks.refresh(account.id, client) } }
         // Match the book on Hardcover now, so listening reaches it without opening the ebook first.
         background.launch {
             runCatching {
@@ -294,7 +351,7 @@ class AudioPlayerController @Inject constructor(
     }
 
     private fun fail(itemId: String, message: String) {
-        _state.update { AudioState(active = true, itemId = itemId, error = message, speed = it.speed) }
+        _state.update { AudioState(active = true, itemId = itemId, error = message, speed = it.speed, sleepTimer = carriedSleepTimer()) }
     }
 
     fun togglePlay() {
@@ -312,6 +369,7 @@ class AudioPlayerController @Inject constructor(
     /** Seeks to [seconds] into the book. */
     fun seekTo(seconds: Double) {
         val current = loaded ?: return
+        current.lastLocalChangeAt = SystemClock.elapsedRealtime()
         val (index, offsetMs) = current.timeline.locate(seconds)
         current.player.seekTo(index, offsetMs)
         val target = current.timeline.positionOf(index, offsetMs)
@@ -319,6 +377,12 @@ class AudioPlayerController @Inject constructor(
     }
 
     fun jump(deltaSeconds: Double) = seekTo(position() + deltaSeconds)
+
+    /** Back by the jump back time in Settings (the player, the notification and the headset). */
+    fun jumpBack() = jump(-listeningSettings.value.jumpBackSeconds.toDouble())
+
+    /** Forward by the jump forward time in Settings. */
+    fun jumpForward() = jump(listeningSettings.value.jumpForwardSeconds.toDouble())
 
     fun previousChapter() {
         val current = loaded ?: return
@@ -337,15 +401,123 @@ class AudioPlayerController @Inject constructor(
         _state.update { it.copy(speed = s) }
     }
 
-    /** Minutes from now, or the end of the current chapter; [AudioSleepTimer.Off] cancels it. */
+    /**
+     * Minutes of listening from now, or the end of the current chapter; [AudioSleepTimer.Off]
+     * cancels it. A minutes timer only counts down while playing.
+     */
     fun setSleepTimer(minutes: Int?, endOfChapter: Boolean = false, now: Long = System.currentTimeMillis()) {
         val current = loaded
+        val old = _state.value.sleepTimer
         val timer = when {
             endOfChapter && current != null -> AudioSleepTimer.EndOfChapter(current.timeline.chapterEnd(position()))
-            minutes != null && minutes > 0 -> AudioSleepTimer.At(now + minutes * 60_000L)
+            minutes != null && minutes > 0 -> AudioSleepTimer.At(now + minutes * 60_000L, lengthMs = minutes * 60_000L)
             else -> AudioSleepTimer.Off
         }
+        // Turning off the automatic timer keeps it off for the rest of the night.
+        if (timer == AudioSleepTimer.Off && old is AudioSleepTimer.At && old.auto) autoSleepDismissedAt = now
+        endedTimer = AudioSleepTimer.Off
+        fading = false
+        current?.player?.volume = 1f
         _state.update { it.copy(sleepTimer = timer) }
+        updateShakeSensor(now)
+    }
+
+    /** A minutes timer carries over to the next book (an end-of-chapter one belongs to its book). */
+    private fun carriedSleepTimer(): AudioSleepTimer = _state.value.sleepTimer.takeIf { it is AudioSleepTimer.At } ?: AudioSleepTimer.Off
+
+    /** True while the sound fades out before the sleep timer pauses. */
+    private var fading = false
+
+    /**
+     * A shake while the sleep timer runs starts it again from its full length (an end-of-chapter
+     * timer in its last minute moves to the end of the next chapter). A shake within a minute of the
+     * timer pausing playback plays on with the timer started again.
+     */
+    private fun onShake() {
+        val current = loaded ?: return
+        if (!listeningSettings.value.shakeToResetSleep) return
+        val now = System.currentTimeMillis()
+        val timer = _state.value.sleepTimer
+        val restarted: AudioSleepTimer = when {
+            timer is AudioSleepTimer.At && timer.lengthMs > 0 -> timer.copy(endsAtMs = now + timer.lengthMs)
+            timer is AudioSleepTimer.EndOfChapter -> {
+                val remaining = timer.remainingSeconds(now, position(), _state.value.speed) ?: 0.0
+                if (remaining > SHAKE_EXTEND_WINDOW_S) return
+                val next = current.timeline.chapterEnd(timer.endsAt + 0.5)
+                if (next <= timer.endsAt) return
+                AudioSleepTimer.EndOfChapter(next)
+            }
+            timer == AudioSleepTimer.Off && endedTimer != AudioSleepTimer.Off && now - endedTimerAt <= SHAKE_GRACE_MS -> {
+                when (val ended = endedTimer) {
+                    is AudioSleepTimer.At -> ended.copy(endsAtMs = now + ended.lengthMs)
+                    is AudioSleepTimer.EndOfChapter -> AudioSleepTimer.EndOfChapter(current.timeline.chapterEnd(position() + 1.0))
+                    AudioSleepTimer.Off -> return
+                }
+            }
+            else -> return
+        }
+        val resume = timer == AudioSleepTimer.Off
+        endedTimer = AudioSleepTimer.Off
+        fading = false
+        current.player.volume = 1f
+        _state.update { it.copy(sleepTimer = restarted) }
+        shake.buzz()
+        if (resume) current.player.play()
+        updateShakeSensor(now)
+    }
+
+    /** The accelerometer is on only while a sleep timer runs, or just after one paused playback. */
+    private fun updateShakeSensor(now: Long = System.currentTimeMillis()) {
+        val wanted = loaded != null && listeningSettings.value.shakeToResetSleep && (
+            _state.value.sleepTimer != AudioSleepTimer.Off ||
+                endedTimer != AudioSleepTimer.Off && now - endedTimerAt <= SHAKE_GRACE_MS
+            )
+        if (wanted) shake.start() else shake.stop()
+    }
+
+    /** Playback started (or resumed): rewind after a pause, and the automatic sleep timer. */
+    private fun onPlaybackStarted(current: Loaded) {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val pausedAt = current.pausedAt
+        current.pausedAt = null
+        listening.setPlaying(current.account.id, current.itemId)
+        val s = listeningSettings.value
+        if (s.autoRewind && pausedAt != null && current.player.playbackState != Player.STATE_ENDED) {
+            val back = AutoRewind.seconds(nowElapsed - pausedAt)
+            if (back > 0) seekTo((position() - back).coerceAtLeast(0.0))
+        }
+        val now = System.currentTimeMillis()
+        val window = SleepWindow(s.autoSleepStartMinute, s.autoSleepEndMinute)
+        val timerActive = _state.value.sleepTimer != AudioSleepTimer.Off
+        if (AutoSleep.shouldStart(s.autoSleep, window, ZonedDateTime.now(), timerActive, autoSleepDismissedAt)) {
+            val length = s.autoSleepMinutes.coerceAtLeast(1) * 60_000L
+            endedTimer = AudioSleepTimer.Off
+            _state.update { it.copy(sleepTimer = AudioSleepTimer.At(now + length, lengthMs = length, auto = true)) }
+        }
+        updateShakeSensor(now)
+    }
+
+    /** Playback paused by the listener (or the sleep timer), not a stall while buffering. */
+    private fun onPlaybackPaused(current: Loaded) {
+        current.pausedAt = SystemClock.elapsedRealtime()
+        listening.setPlaying(current.account.id, null)
+    }
+
+    /**
+     * Another device saved a position for the book that's loaded here. While it's paused here, the
+     * player moves there, so listening on one device and then picking up this one carries on where
+     * the other left off. While it plays here, nothing changes: this device's position wins.
+     */
+    private fun onRemoteChange(change: RemoteListeningChange) {
+        val current = loaded ?: return
+        if (current.account.id != change.accountId || current.itemId != change.itemId) return
+        if (current.player.playWhenReady || openJob?.isActive == true || change.finished) return
+        // This device's own syncs come back from the server too; a change made here just now wins.
+        if (SystemClock.elapsedRealtime() - current.lastLocalChangeAt < REMOTE_QUIET_MS) return
+        if (abs(change.currentTime - position()) < REMOTE_MIN_MOVE_S) return
+        seekTo(change.currentTime)
+        // Picking up from another device isn't resuming after a pause here.
+        current.pausedAt = null
     }
 
     /** Stops playback, saves the position and closes the session on the server. */
@@ -377,11 +549,36 @@ class AudioPlayerController @Inject constructor(
     private fun tick(current: Loaded) {
         if (loaded !== current) return
         val pos = position()
-        val timer = _state.value.sleepTimer
-        if (current.player.isPlaying && timer.due(System.currentTimeMillis(), pos)) {
-            current.player.pause()
-            _state.update { it.copy(sleepTimer = AudioSleepTimer.Off) }
+        val now = System.currentTimeMillis()
+        val sinceLastTick = (now - lastTickAt).coerceAtLeast(0L)
+        lastTickAt = now
+        val stored = _state.value.sleepTimer
+        // A minutes timer counts listening time: it holds while paused.
+        val timer: AudioSleepTimer = if (stored is AudioSleepTimer.At && !current.player.isPlaying && sinceLastTick > 0) {
+            val held = stored.copy(endsAtMs = stored.endsAtMs + sinceLastTick)
+            _state.update { it.copy(sleepTimer = held) }
+            held
+        } else {
+            stored
         }
+        if (current.player.isPlaying && timer.due(now, pos)) {
+            current.player.pause()
+            current.player.volume = 1f
+            fading = false
+            endedTimer = timer
+            endedTimerAt = now
+            _state.update { it.copy(sleepTimer = AudioSleepTimer.Off) }
+        } else if (current.player.isPlaying) {
+            val remaining = timer.remainingSeconds(now, pos, current.player.playbackParameters.speed)
+            val volume = if (remaining != null && listeningSettings.value.sleepFadeOut) SleepFade.volume(remaining) else 1f
+            fading = volume < 1f || remaining != null && remaining < SleepFade.FADE_SECONDS + 1
+            if (current.player.volume != volume) current.player.volume = volume
+        } else if (fading || current.player.volume != 1f) {
+            // Paused by hand while fading: the next play starts at full volume.
+            fading = false
+            current.player.volume = 1f
+        }
+        updateShakeSensor(now)
         _state.update { it.copy(position = pos, chapterIndex = current.timeline.chapterIndexAt(pos)) }
         if (current.player.isPlaying) {
             val elapsed = SystemClock.elapsedRealtime() - current.lastSyncAt
@@ -394,6 +591,21 @@ class AudioPlayerController @Inject constructor(
     }
 
     private fun listenerFor(current: Loaded) = object : Player.Listener {
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (loaded !== current) return
+            if (playWhenReady) onPlaybackStarted(current) else onPlaybackPaused(current)
+        }
+
+        override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+            if (loaded !== current) return
+            // A call or another app took the sound for a while: rewind like after a pause when it gives it back.
+            if (playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS) {
+                current.pausedAt = SystemClock.elapsedRealtime()
+            } else if (playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE && current.player.playWhenReady && current.pausedAt != null) {
+                onPlaybackStarted(current)
+            }
+        }
+
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (loaded !== current) return
             val now = SystemClock.elapsedRealtime()
@@ -431,6 +643,7 @@ class AudioPlayerController @Inject constructor(
      * progress update so the server marks it finished.
      */
     private suspend fun sync(current: Loaded, finished: Boolean) = syncMutex.withLock {
+        current.lastLocalChangeAt = SystemClock.elapsedRealtime()
         val pos = if (finished) current.timeline.duration else position()
         val duration = current.timeline.duration
         val now = SystemClock.elapsedRealtime()
@@ -461,6 +674,9 @@ class AudioPlayerController @Inject constructor(
         loaded = null
         ticker?.cancel()
         ticker = null
+        fading = false
+        shake.stop()
+        listening.setPlaying(current.account.id, null)
         val pos = current.timeline.positionOf(current.player.currentMediaItemIndex, current.player.currentPosition)
         val finished = current.player.playbackState == Player.STATE_ENDED
         val now = SystemClock.elapsedRealtime()
@@ -492,8 +708,8 @@ class AudioPlayerController @Inject constructor(
             )
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(if (local) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NETWORK)
-            .setSeekBackIncrementMs(JUMP_BACK_MS)
-            .setSeekForwardIncrementMs(JUMP_FORWARD_MS)
+            .setSeekBackIncrementMs(listeningSettings.value.jumpBackSeconds.coerceAtLeast(1) * 1000L)
+            .setSeekForwardIncrementMs(listeningSettings.value.jumpForwardSeconds.coerceAtLeast(1) * 1000L)
             .build()
 
     /** [forceDirectPlay] when the files are on the device: the session is only for syncing, so nothing is transcoded. */
@@ -542,13 +758,19 @@ class AudioPlayerController @Inject constructor(
      * The notification's and headset's next and previous buttons jump within the book instead of
      * moving between its files, which mean nothing to the listener.
      */
-    private class SkipPlayer(player: Player) : ForwardingPlayer(player) {
+    private class SkipPlayer(player: Player, private val controller: AudioPlayerController) : ForwardingPlayer(player) {
         override fun seekToNext() = seekForward()
         override fun seekToPrevious() = seekBack()
         override fun seekToNextMediaItem() = seekForward()
         override fun seekToPreviousMediaItem() = seekBack()
         override fun hasNextMediaItem() = true
         override fun hasPreviousMediaItem() = true
+
+        // The jump times from Settings, over the whole book rather than within one file.
+        override fun seekBack() = controller.jumpBack()
+        override fun seekForward() = controller.jumpForward()
+        override fun getSeekBackIncrement(): Long = controller.listeningSettings.value.jumpBackSeconds * 1000L
+        override fun getSeekForwardIncrement(): Long = controller.listeningSettings.value.jumpForwardSeconds * 1000L
 
         override fun isCommandAvailable(command: Int): Boolean =
             command in SKIP_COMMANDS || super.isCommandAvailable(command)
@@ -565,10 +787,16 @@ class AudioPlayerController @Inject constructor(
     }
 
     companion object {
+        /** A position from another device is ignored this long after this device moved or saved its own (ms). */
+        private const val REMOTE_QUIET_MS = 5_000L
+        /** A position from another device this close to the one here isn't worth a seek (seconds). */
+        private const val REMOTE_MIN_MOVE_S = 2.0
+        /** A shake this soon after the sleep timer paused plays on (ms). */
+        private const val SHAKE_GRACE_MS = 60_000L
+        /** An end-of-chapter timer moves to the next chapter's end when shaken in its last minute (seconds). */
+        private const val SHAKE_EXTEND_WINDOW_S = 60.0
         /** How long a downloaded book waits for the server's session before playing without one. */
         private const val LOCAL_SESSION_TIMEOUT_MS = 4_000L
-        const val JUMP_BACK_MS = 10_000L
-        const val JUMP_FORWARD_MS = 30_000L
         private const val MAX_COVER_BYTES = 2 * 1024 * 1024
         private const val KEY_SPEED = "speed"
         private const val KEY_DEVICE_ID = "device_id"

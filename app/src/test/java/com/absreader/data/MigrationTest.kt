@@ -162,7 +162,44 @@ class MigrationTest {
         }
     }
 
+    @Test fun `v8 to v9 keeps downloads and adds bookmarks`() {
+        helper.createDatabase(DB9, 8).use { db ->
+            db.execSQL(
+                """INSERT INTO listening (accountId, itemId, currentTime, duration, isFinished, localUpdatedAt, remoteUpdatedAt, dirty)
+                   VALUES ('a', 'i', 61.5, 3600, 0, 1, 2, 0)"""
+            )
+            db.execSQL(
+                """INSERT INTO audio_downloads (accountId, itemId, title, author, duration, chaptersJson, directory, totalBytes, createdAt, completedAt)
+                   VALUES ('a', 'i', 'Dune', NULL, 3600, '[]', '/data/x', 1000, 1, 5)"""
+            )
+        }
+        helper.runMigrationsAndValidate(DB9, 9, true).use { db ->
+            db.query("SELECT d.title, d.completedAt, l.currentTime FROM audio_downloads d JOIN listening l ON l.itemId = d.itemId").use { c ->
+                c.moveToFirst()
+                assertEquals("Dune", c.getString(0))
+                assertEquals(5L, c.getLong(1))
+                assertEquals(61.5, c.getDouble(2), 0.0)
+            }
+            db.execSQL(
+                """INSERT INTO bookmarks (accountId, itemId, time, title, createdAt, pending)
+                   VALUES ('a', 'i', 61.0, 'The duel', 1, 'create')"""
+            )
+            db.execSQL(
+                """INSERT INTO bookmarks (accountId, itemId, time, title, createdAt, pending)
+                   VALUES ('a', 'i', 120.0, 'Synced', 2, NULL)"""
+            )
+            db.query("SELECT title, pending FROM bookmarks WHERE itemId = 'i' ORDER BY time").use { c ->
+                c.moveToFirst()
+                assertEquals("The duel", c.getString(0))
+                assertEquals("create", c.getString(1))
+                c.moveToNext()
+                assertTrue(c.isNull(1))
+            }
+        }
+    }
+
     private companion object {
+        const val DB9 = "migration-test-9"
         const val DB8 = "migration-test-8"
         const val DB7 = "migration-test-7"
         const val DB6 = "migration-test-6"

@@ -88,4 +88,5 @@ object AppModule {
     @Provides fun readingSessionDao(db: AppDatabase): com.absreader.data.db.ReadingSessionDao = db.readingSessionDao()
     @Provides fun listeningDao(db: AppDatabase): com.absreader.data.db.ListeningDao = db.listeningDao()
     @Provides fun audioDownloadDao(db: AppDatabase): com.absreader.data.db.AudioDownloadDao = db.audioDownloadDao()
+    @Provides fun bookmarkDao(db: AppDatabase): com.absreader.data.db.BookmarkDao = db.bookmarkDao()
 }

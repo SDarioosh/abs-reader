@@ -94,6 +94,10 @@ class SettingsViewModel @Inject constructor(
     val streamOnMobileData = settings.streamOnMobileData.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
     fun setStreamOnMobileData(enabled: Boolean) = viewModelScope.launch { settings.setStreamOnMobileData(enabled) }
 
+    val listening = settings.listeningSettings.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), com.absreader.data.prefs.ListeningSettings())
+    fun updateListening(transform: (com.absreader.data.prefs.ListeningSettings) -> com.absreader.data.prefs.ListeningSettings) =
+        viewModelScope.launch { settings.updateListeningSettings(transform) }
+
     data class TrackerRow(val id: com.absreader.trackers.TrackerId, val available: Boolean, val connected: Boolean, val account: String?)
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -393,6 +397,7 @@ fun SettingsScreen(
                 },
                 trailingContent = { Switch(checked = streamOnMobileData, onCheckedChange = { viewModel.setStreamOnMobileData(it) }) },
             )
+            ListeningSettingsRows(viewModel)
             HorizontalDivider()
 
             SectionHeader("Reading trackers")
@@ -766,5 +771,141 @@ private fun <T> ChoiceDialog(
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ListeningSettingsRows(viewModel: SettingsViewModel) {
+    val listening by viewModel.listening.collectAsStateWithLifecycle()
+    var pickBack by remember { mutableStateOf(false) }
+    var pickForward by remember { mutableStateOf(false) }
+    var pickLength by remember { mutableStateOf(false) }
+    var pickStart by remember { mutableStateOf(false) }
+    var pickEnd by remember { mutableStateOf(false) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val clock = remember(context) { ClockFormat(android.text.format.DateFormat.is24HourFormat(context)) }
+
+    ListItem(
+        headlineContent = { Text("Jump back") },
+        supportingContent = { Text("${listening.jumpBackSeconds} seconds, on the player, the notification and headphones") },
+        modifier = Modifier.clickable { pickBack = true },
+    )
+    ListItem(
+        headlineContent = { Text("Jump forward") },
+        supportingContent = { Text("${listening.jumpForwardSeconds} seconds") },
+        modifier = Modifier.clickable { pickForward = true },
+    )
+    ListItem(
+        headlineContent = { Text("Rewind after a pause") },
+        supportingContent = { Text("Go back a little when you press play again: 3 seconds after a short pause, up to 30 seconds after a long one.") },
+        trailingContent = { Switch(checked = listening.autoRewind, onCheckedChange = { on -> viewModel.updateListening { it.copy(autoRewind = on) } }) },
+    )
+    ListItem(
+        headlineContent = { Text("Shake to reset the sleep timer") },
+        supportingContent = {
+            Text("While a sleep timer runs, or within a minute of it pausing, shake the phone to start it again. An end-of-chapter timer in its last minute moves to the end of the next chapter.")
+        },
+        trailingContent = { Switch(checked = listening.shakeToResetSleep, onCheckedChange = { on -> viewModel.updateListening { it.copy(shakeToResetSleep = on) } }) },
+    )
+    ListItem(
+        headlineContent = { Text("Fade out before sleeping") },
+        supportingContent = { Text("The sound fades out over the last 10 seconds before the sleep timer pauses.") },
+        trailingContent = { Switch(checked = listening.sleepFadeOut, onCheckedChange = { on -> viewModel.updateListening { it.copy(sleepFadeOut = on) } }) },
+    )
+    ListItem(
+        headlineContent = { Text("Automatic sleep timer") },
+        supportingContent = {
+            Text(
+                "Starts a ${listening.autoSleepMinutes} minute sleep timer when you play between " +
+                    "${clock.format(listening.autoSleepStartMinute)} and ${clock.format(listening.autoSleepEndMinute)}. " +
+                    "Turn it off in the player and it stays off until the next night.",
+            )
+        },
+        trailingContent = { Switch(checked = listening.autoSleep, onCheckedChange = { on -> viewModel.updateListening { it.copy(autoSleep = on) } }) },
+    )
+    if (listening.autoSleep) {
+        ListItem(
+            headlineContent = { Text("Starts at") },
+            supportingContent = { Text(clock.format(listening.autoSleepStartMinute)) },
+            modifier = Modifier.clickable { pickStart = true },
+        )
+        ListItem(
+            headlineContent = { Text("Ends at") },
+            supportingContent = { Text(clock.format(listening.autoSleepEndMinute)) },
+            modifier = Modifier.clickable { pickEnd = true },
+        )
+        ListItem(
+            headlineContent = { Text("Timer length") },
+            supportingContent = { Text("${listening.autoSleepMinutes} minutes") },
+            modifier = Modifier.clickable { pickLength = true },
+        )
+    }
+
+    if (pickBack) {
+        ChoiceDialog(
+            title = "Jump back",
+            options = com.absreader.audio.JUMP_CHOICES,
+            selected = listening.jumpBackSeconds,
+            label = { "$it seconds" },
+            onPick = { s -> viewModel.updateListening { it.copy(jumpBackSeconds = s) }; pickBack = false },
+            onDismiss = { pickBack = false },
+        )
+    }
+    if (pickForward) {
+        ChoiceDialog(
+            title = "Jump forward",
+            options = com.absreader.audio.JUMP_CHOICES,
+            selected = listening.jumpForwardSeconds,
+            label = { "$it seconds" },
+            onPick = { s -> viewModel.updateListening { it.copy(jumpForwardSeconds = s) }; pickForward = false },
+            onDismiss = { pickForward = false },
+        )
+    }
+    if (pickLength) {
+        ChoiceDialog(
+            title = "Timer length",
+            options = com.absreader.audio.AUTO_SLEEP_LENGTHS,
+            selected = listening.autoSleepMinutes,
+            label = { "$it minutes" },
+            onPick = { m -> viewModel.updateListening { it.copy(autoSleepMinutes = m) }; pickLength = false },
+            onDismiss = { pickLength = false },
+        )
+    }
+    if (pickStart) {
+        TimeDialog("Automatic sleep timer starts at", listening.autoSleepStartMinute, clock.is24Hour, onDismiss = { pickStart = false }) { minute ->
+            viewModel.updateListening { it.copy(autoSleepStartMinute = minute) }
+            pickStart = false
+        }
+    }
+    if (pickEnd) {
+        TimeDialog("Automatic sleep timer ends at", listening.autoSleepEndMinute, clock.is24Hour, onDismiss = { pickEnd = false }) { minute ->
+            viewModel.updateListening { it.copy(autoSleepEndMinute = minute) }
+            pickEnd = false
+        }
+    }
+}
+
+/** Minutes after midnight as the phone shows times (22:00, or 10:00 PM). */
+private class ClockFormat(val is24Hour: Boolean) {
+    private val formatter = java.time.format.DateTimeFormatter.ofPattern(if (is24Hour) "H:mm" else "h:mm a")
+
+    fun format(minuteOfDay: Int): String {
+        val m = Math.floorMod(minuteOfDay, 24 * 60)
+        return java.time.LocalTime.of(m / 60, m % 60).format(formatter)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TimeDialog(title: String, minuteOfDay: Int, is24Hour: Boolean, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
+    val m = Math.floorMod(minuteOfDay, 24 * 60)
+    val state = androidx.compose.material3.rememberTimePickerState(initialHour = m / 60, initialMinute = m % 60, is24Hour = is24Hour)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { androidx.compose.material3.TimePicker(state = state) },
+        confirmButton = { TextButton(onClick = { onPick(state.hour * 60 + state.minute) }) { Text("OK") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }

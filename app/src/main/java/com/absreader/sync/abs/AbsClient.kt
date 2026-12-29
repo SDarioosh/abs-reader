@@ -192,6 +192,32 @@ class AbsClient(
         authed<Unit> { method = HttpMethod.Delete; path("/api/me/progress/$progressId") }
     }
 
+    /** The user's bookmarks, all items; null when the server didn't send the list. */
+    suspend fun bookmarks(): List<AbsBookmark>? = me().bookmarks
+
+    /** Adds a bookmark; one already at that time is renamed instead (the server's rule). */
+    suspend fun createBookmark(itemId: String, time: Double, title: String): AbsBookmark = authed {
+        method = HttpMethod.Post
+        path("/api/me/item/$itemId/bookmark")
+        contentType(ContentType.Application.Json)
+        setBody(AbsBookmarkRequest(time, title))
+    }
+
+    /** Renames the bookmark at [time]. Throws [AbsException.NotFound] when it's gone from the server. */
+    suspend fun renameBookmark(itemId: String, time: Double, title: String) {
+        authed<Unit> {
+            method = HttpMethod.Patch
+            path("/api/me/item/$itemId/bookmark")
+            contentType(ContentType.Application.Json)
+            setBody(AbsBookmarkRequest(time, title))
+        }
+    }
+
+    /** Deletes the bookmark at [time]. Throws [AbsException.NotFound] when it's already gone. */
+    suspend fun deleteBookmark(itemId: String, time: Double) {
+        authed<Unit> { method = HttpMethod.Delete; path("/api/me/item/$itemId/bookmark/${bookmarkTimePath(time)}") }
+    }
+
     fun coverUrl(itemId: String, width: Int = 400): String = "$baseUrl/api/items/$itemId/cover?width=$width"
 
     /**
@@ -329,6 +355,10 @@ class AbsClient(
     }
 
     companion object {
+        /** A bookmark's time as the server reads it back from the path (`Number(req.params.time)`). */
+        internal fun bookmarkTimePath(time: Double): String =
+            if (time == Math.floor(time) && kotlin.math.abs(time) < 1e15) time.toLong().toString() else time.toString()
+
         /** Free space to leave on top of the book's size. */
         private const val SPACE_MARGIN = 20L * 1024 * 1024
 

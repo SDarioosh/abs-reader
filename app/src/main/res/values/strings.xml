@@ -2,4 +2,5 @@
 <resources>
     <string name="app_name">ABS Reader</string>
     <string name="widget_description">Jump back into the books you\'re reading</string>
+    <string name="audiobook_widget_description">Play and pause the audiobook you\'re listening to</string>
 </resources>

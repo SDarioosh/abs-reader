@@ -13,11 +13,16 @@ import com.absreader.sync.abs.AbsListeningUpdate
 import com.absreader.sync.abs.AbsMediaProgress
 import com.absreader.trackers.TrackerSyncScheduler
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/** An audiobook position that another device saved and that replaced the one here. */
+data class RemoteListeningChange(val accountId: String, val itemId: String, val currentTime: Double, val finished: Boolean)
 
 /** Decides between this device's audiobook position and the server's. Pure, for tests. */
 internal object ListeningMerge {
@@ -61,6 +66,23 @@ class ListeningRepository @Inject constructor(
 ) {
     private val mutex = Mutex()
 
+    /** The book this device is playing right now (account id to item id), whose position the server doesn't overwrite. */
+    @Volatile private var playing: Pair<String, String>? = null
+
+    private val _remoteChanges = MutableSharedFlow<RemoteListeningChange>(extraBufferCapacity = 16)
+    /** Positions the server's copy replaced here, e.g. so a paused player can move to where another device left off. */
+    val remoteChanges: SharedFlow<RemoteListeningChange> = _remoteChanges
+
+    /**
+     * Called by the player: while [itemId] plays here, positions from other devices (or the echo of
+     * this device's own syncs) don't replace it; the player's next save wins. Null when nothing plays.
+     */
+    fun setPlaying(accountId: String, itemId: String?) {
+        playing = itemId?.let { accountId to it }
+    }
+
+    private fun isPlaying(accountId: String, itemId: String) = playing == (accountId to itemId)
+
     fun observe(accountId: String, itemId: String): Flow<ListeningEntity?> = dao.observe(accountId, itemId)
 
     suspend fun get(accountId: String, itemId: String): ListeningEntity? = dao.get(accountId, itemId)
@@ -92,9 +114,12 @@ class ListeningRepository @Inject constructor(
 
     /** Takes the server's position when it's newer. Returns true if it replaced ours. */
     suspend fun applyRemote(accountId: String, remote: AbsMediaProgress): Boolean = mutex.withLock {
+        if (isPlaying(accountId, remote.libraryItemId)) return@withLock false
         val local = dao.get(accountId, remote.libraryItemId)
         if (!ListeningMerge.takeRemote(local, remote)) return@withLock false
-        dao.upsert(remoteEntity(accountId, remote, local))
+        val entity = remoteEntity(accountId, remote, local)
+        dao.upsert(entity)
+        _remoteChanges.tryEmit(RemoteListeningChange(accountId, entity.itemId, entity.currentTime, entity.isFinished))
         true
     }
 
@@ -107,9 +132,12 @@ class ListeningRepository @Inject constructor(
         return mutex.withLock {
             val locals = dao.getAll(accountId).associateBy { it.itemId }
             remotes.filter { remote ->
+                if (isPlaying(accountId, remote.libraryItemId)) return@filter false
                 val local = locals[remote.libraryItemId]
                 if (!ListeningMerge.takeRemote(local, remote)) return@filter false
-                dao.upsert(remoteEntity(accountId, remote, local))
+                val entity = remoteEntity(accountId, remote, local)
+                dao.upsert(entity)
+                _remoteChanges.tryEmit(RemoteListeningChange(accountId, entity.itemId, entity.currentTime, entity.isFinished))
                 true
             }.map { it.libraryItemId }
         }

@@ -70,7 +70,11 @@ class AudioTimeline(tracks: List<TrackSpan>, chapters: List<ChapterSpan>, durati
 /** The sleep timer: off, at a time, or at the end of the chapter that was playing when it was set. */
 sealed interface AudioSleepTimer {
     data object Off : AudioSleepTimer
-    data class At(val endsAtMs: Long) : AudioSleepTimer
+    /**
+     * [lengthMs] is how long it was set for, so a shake can start it again; [auto] when the
+     * automatic sleep timer set it.
+     */
+    data class At(val endsAtMs: Long, val lengthMs: Long = 0, val auto: Boolean = false) : AudioSleepTimer
     /** [endsAt] is the chapter's end in book seconds. */
     data class EndOfChapter(val endsAt: Double) : AudioSleepTimer
 
@@ -80,6 +84,13 @@ sealed interface AudioSleepTimer {
         is At -> nowMs >= endsAtMs
         // A quarter second early: the next tick would already be in the next chapter.
         is EndOfChapter -> positionSeconds >= endsAt - 0.25
+    }
+
+    /** Seconds of listening left before it pauses, at [speed]; null when it's off. */
+    fun remainingSeconds(nowMs: Long, positionSeconds: Double, speed: Float): Double? = when (this) {
+        Off -> null
+        is At -> ((endsAtMs - nowMs) / 1000.0).coerceAtLeast(0.0)
+        is EndOfChapter -> ((endsAt - positionSeconds) / speed.coerceAtLeast(0.1f)).coerceAtLeast(0.0)
     }
 }
 
