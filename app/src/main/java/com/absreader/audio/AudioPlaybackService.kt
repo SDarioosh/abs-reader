@@ -30,6 +30,13 @@ class AudioPlaybackService : MediaSessionService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = controller.session
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // The widget's play button, drawn before the app was closed: nothing is loaded to play. Redraw
+        // the widget, so it shows the book as not loaded and its play button opens the app instead.
+        if (intent?.action == Intent.ACTION_MEDIA_BUTTON && controller.session == null) controller.refreshWidget()
+        return super.onStartCommand(intent, flags, startId)
+    }
+
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Swiping the app away while paused ends listening (the position is saved); while playing, keep going.
         if (!controller.state.value.playing) {

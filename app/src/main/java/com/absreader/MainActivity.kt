@@ -81,7 +81,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handlePlayerIntent(intent: Intent?) {
-        val itemId = intent?.getStringExtra(EXTRA_PLAYER_ITEM) ?: return
+        // Reopened from Recents after the activity was closed, Android hands back the intent that
+        // started it: the widget's play would start the book again without a tap.
+        if (intent == null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        val itemId = intent.getStringExtra(EXTRA_PLAYER_ITEM) ?: return
         if (intent.getBooleanExtra(EXTRA_PLAY, false)) player.play(itemId)
         playerRequest.value = itemId
         intent.removeExtra(EXTRA_PLAYER_ITEM)
