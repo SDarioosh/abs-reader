@@ -84,15 +84,23 @@ class MainActivity : ComponentActivity() {
         // Reopened from Recents after the activity was closed, Android hands back the intent that
         // started it: the widget's play would start the book again without a tap.
         if (intent == null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
-        val itemId = intent.getStringExtra(EXTRA_PLAYER_ITEM) ?: return
-        if (intent.getBooleanExtra(EXTRA_PLAY, false)) player.play(itemId)
-        playerRequest.value = itemId
+        val request = readPlayerIntent(this, intent)
         intent.removeExtra(EXTRA_PLAYER_ITEM)
+        intent.removeExtra(EXTRA_TOKEN)
+        request ?: return
+        if (request.play) player.play(request.itemId)
+        playerRequest.value = request.itemId
     }
+
+    /** What a [playerIntent] asks for. */
+    data class PlayerRequest(val itemId: String, val play: Boolean)
 
     companion object {
         private const val EXTRA_PLAYER_ITEM = "com.absreader.extra.PLAYER_ITEM"
         private const val EXTRA_PLAY = "com.absreader.extra.PLAY"
+        private const val EXTRA_TOKEN = "com.absreader.extra.PLAYER_TOKEN"
+        private const val TOKEN_PREFS = "player_links"
+        private const val KEY_TOKEN = "token"
 
         /** Opens the app on the player for [itemId], starting it when [play]. */
         fun playerIntent(context: Context, itemId: String, play: Boolean): Intent =
@@ -101,6 +109,31 @@ class MainActivity : ComponentActivity() {
                 .setData(android.net.Uri.parse("absreader://player/${android.net.Uri.encode(itemId)}?play=$play"))
                 .putExtra(EXTRA_PLAYER_ITEM, itemId)
                 .putExtra(EXTRA_PLAY, play)
+                .putExtra(EXTRA_TOKEN, token(context))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+
+        /**
+         * The book [intent] asks to open (and maybe play), or null. This activity is exported for
+         * the launcher, so any app could send these extras: only intents made by [playerIntent] in
+         * this app (the widget's) carry the secret token, and others are ignored, so no other app
+         * can stop the book playing, start another or open a server session.
+         */
+        fun readPlayerIntent(context: Context, intent: Intent): PlayerRequest? {
+            val itemId = intent.getStringExtra(EXTRA_PLAYER_ITEM) ?: return null
+            val given = intent.getStringExtra(EXTRA_TOKEN) ?: return null
+            if (!java.security.MessageDigest.isEqual(given.toByteArray(), token(context).toByteArray())) return null
+            return PlayerRequest(itemId, intent.getBooleanExtra(EXTRA_PLAY, false))
+        }
+
+        /** A random secret made once per install, kept in the app's private preferences. */
+        @Synchronized
+        private fun token(context: Context): String {
+            val prefs = context.applicationContext.getSharedPreferences(TOKEN_PREFS, Context.MODE_PRIVATE)
+            prefs.getString(KEY_TOKEN, null)?.let { return it }
+            val bytes = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+            val token = bytes.joinToString("") { "%02x".format(it) }
+            prefs.edit().putString(KEY_TOKEN, token).commit()
+            return token
+        }
     }
 }

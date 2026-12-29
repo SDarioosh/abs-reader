@@ -264,8 +264,9 @@ class CarBrowseTest {
         assertEquals(CarAccess.Full, access("com.android.car.media"))
         assertEquals(CarAccess.Full, access("com.android.systemui"))
         assertEquals(CarAccess.Full, access("some.app", trusted = true, verified = false))
-        // A name that can't be checked gets the controls, never the library.
-        assertEquals(CarAccess.Control, access("com.google.android.projection.gearhead", verified = false))
+        // A car host's name that can't be checked against the calling app is just a name.
+        assertEquals(CarAccess.ReadOnly, access("com.google.android.projection.gearhead", verified = false))
+        assertEquals(CarAccess.ReadOnly, access("com.google.android.googlequicksearchbox", verified = false))
         assertEquals(CarAccess.ReadOnly, access(own, verified = false))
         assertEquals(CarAccess.ReadOnly, access("some.app"))
         assertEquals(CarAccess.ReadOnly, access("com.google.android.projection.gearhead.fake"))

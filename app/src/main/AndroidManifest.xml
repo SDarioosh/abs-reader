@@ -21,6 +21,13 @@
             <action android:name="android.intent.action.PROCESS_TEXT" />
             <data android:mimeType="text/plain" />
         </intent>
+        <!-- Car hosts and voice (CarControllerPolicy): visible, so a controller claiming one of
+             these names can be checked against the calling app's uid. -->
+        <package android:name="com.google.android.projection.gearhead" />
+        <package android:name="com.android.car.media" />
+        <package android:name="com.android.car.carlauncher" />
+        <package android:name="com.android.systemui" />
+        <package android:name="com.google.android.googlequicksearchbox" />
     </queries>
 
     <application
