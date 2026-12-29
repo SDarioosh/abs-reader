@@ -119,4 +119,17 @@ class ListeningExtrasTest {
 
     private fun at(y: Int, mo: Int, d: Int, h: Int, mi: Int) = ZonedDateTime.of(y, mo, d, h, mi, 0, 0, ZoneOffset.UTC)
     private fun millis(t: ZonedDateTime) = t.toInstant().toEpochMilli()
+
+    @Test fun `a paused player moves to another device's position, but not to its own echo`() {
+        assertEquals(RemotePickup.Action.Seek, RemotePickup.decide(finished = false, msSinceLocalChange = 60_000, moveSeconds = 300.0))
+        // Just paused or moved here: this device's position wins.
+        assertEquals(RemotePickup.Action.None, RemotePickup.decide(finished = false, msSinceLocalChange = 1_000, moveSeconds = 300.0))
+        // About where it already is (the echo of its own last sync).
+        assertEquals(RemotePickup.Action.None, RemotePickup.decide(finished = false, msSinceLocalChange = 60_000, moveSeconds = 0.5))
+    }
+
+    @Test fun `a book finished on another device isn't saved back over by the paused player`() {
+        assertEquals(RemotePickup.Action.KeepRemote, RemotePickup.decide(finished = true, msSinceLocalChange = 60_000, moveSeconds = 3_000.0))
+        assertEquals(RemotePickup.Action.KeepRemote, RemotePickup.decide(finished = true, msSinceLocalChange = 1_000, moveSeconds = 3_000.0))
+    }
 }

@@ -204,6 +204,11 @@ class AudioPlayerController @Inject constructor(
         var pausedAt: Long? = null
         /** When this device last moved or saved the position (elapsed realtime), so its own echo from the server isn't taken as news. */
         var lastLocalChangeAt = 0L
+        /**
+         * Another device finished the book while it was paused here: closing it without playing or
+         * moving it leaves the server's record alone instead of saving the old position over it.
+         */
+        var remoteFinished = false
     }
 
     private var loaded: Loaded? = null
@@ -225,6 +230,9 @@ class AudioPlayerController @Inject constructor(
         // A sleep timer started before the setting was turned off stops listening for shakes.
         main.launch { listeningSettings.collect { updateShakeSensor() } }
     }
+
+    /** Redraws the home-screen widget soon. Main thread. */
+    fun refreshWidget() = com.absreader.widget.AudiobookWidget.refreshSoon(app, background)
 
     private data class WidgetKey(val itemId: String?, val title: String?, val playing: Boolean, val loading: Boolean, val error: Boolean, val percent: Int)
 
@@ -456,6 +464,7 @@ class AudioPlayerController @Inject constructor(
     fun seekTo(seconds: Double) {
         val current = loaded ?: return
         current.lastLocalChangeAt = SystemClock.elapsedRealtime()
+        current.remoteFinished = false
         val (index, offsetMs) = current.timeline.locate(seconds)
         current.player.seekTo(index, offsetMs)
         val target = current.timeline.positionOf(index, offsetMs)
@@ -570,6 +579,8 @@ class AudioPlayerController @Inject constructor(
         val nowElapsed = SystemClock.elapsedRealtime()
         val pausedAt = current.pausedAt
         current.pausedAt = null
+        // Listening here again: this device's position counts from now on.
+        current.remoteFinished = false
         listening.setPlaying(current.account.id, current.itemId)
         // A fade cut short by a pause doesn't carry on into the next play.
         if (!fading && current.player.volume != 1f) current.player.volume = 1f
@@ -603,13 +614,17 @@ class AudioPlayerController @Inject constructor(
     private fun onRemoteChange(change: RemoteListeningChange) {
         val current = loaded ?: return
         if (current.account.id != change.accountId || current.itemId != change.itemId) return
-        if (current.player.playWhenReady || openJob?.isActive == true || change.finished) return
-        // This device's own syncs come back from the server too; a change made here just now wins.
-        if (SystemClock.elapsedRealtime() - current.lastLocalChangeAt < REMOTE_QUIET_MS) return
-        if (abs(change.currentTime - position()) < REMOTE_MIN_MOVE_S) return
-        seekTo(change.currentTime)
-        // Picking up from another device isn't resuming after a pause here.
-        current.pausedAt = null
+        if (current.player.playWhenReady || openJob?.isActive == true) return
+        val since = SystemClock.elapsedRealtime() - current.lastLocalChangeAt
+        when (RemotePickup.decide(change.finished, since, abs(change.currentTime - position()))) {
+            RemotePickup.Action.None -> Unit
+            RemotePickup.Action.KeepRemote -> current.remoteFinished = true
+            RemotePickup.Action.Seek -> {
+                seekTo(change.currentTime)
+                // Picking up from another device isn't resuming after a pause here.
+                current.pausedAt = null
+            }
+        }
     }
 
     /** Stops playback, saves the position and closes the session on the server. */
@@ -795,9 +810,19 @@ class AudioPlayerController @Inject constructor(
         current.player.release()
         // Finish on the application scope: closing the player screen mustn't lose the last position.
         // After any sync still out, so its older position can't land after this one.
+        val keepRemote = current.remoteFinished && !finished
         releaseJob = background.launch {
-            syncMutex.withLock { closeAndSave(current, closeOnServer, pos, finished, current.unsyncedListenedMs + playingMs) }
+            syncMutex.withLock {
+                if (keepRemote) closeKeepingRemote(current, closeOnServer)
+                else closeAndSave(current, closeOnServer, pos, finished, current.unsyncedListenedMs + playingMs)
+            }
         }
+    }
+
+    /** Closes the session without a position, so the finish another device saved stays (see [Loaded.remoteFinished]). */
+    private suspend fun closeKeepingRemote(current: Loaded, closeOnServer: Boolean) {
+        val session = current.serverSession
+        if (closeOnServer && session != null && current.sessionOpen) runCatching { current.client.closeSession(session.id, null) }
     }
 
     private suspend fun closeAndSave(current: Loaded, closeOnServer: Boolean, pos: Double, finished: Boolean, listenedMs: Long) {
@@ -880,6 +905,10 @@ class AudioPlayerController @Inject constructor(
         override fun hasNextMediaItem() = true
         override fun hasPreviousMediaItem() = true
 
+        // Play on a finished book (from the notification, a headset or the widget) starts the book
+        // again, not the last of its files.
+        override fun seekToDefaultPosition() = controller.seekTo(0.0)
+
         // The jump times from Settings, over the whole book rather than within one file.
         override fun seekBack() = controller.jumpBack()
         override fun seekForward() = controller.jumpForward()
@@ -901,10 +930,6 @@ class AudioPlayerController @Inject constructor(
     }
 
     companion object {
-        /** A position from another device is ignored this long after this device moved or saved its own (ms). */
-        private const val REMOTE_QUIET_MS = 5_000L
-        /** A position from another device this close to the one here isn't worth a seek (seconds). */
-        private const val REMOTE_MIN_MOVE_S = 2.0
         /** A shake this soon after the sleep timer paused plays on (ms). */
         private const val SHAKE_GRACE_MS = 60_000L
         /** An end-of-chapter timer moves to the next chapter's end when shaken in its last minute (seconds). */

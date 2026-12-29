@@ -30,6 +30,7 @@ import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
+import androidx.glance.appwidget.action.actionStartService
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
 import androidx.glance.appwidget.updateAll
@@ -52,12 +53,16 @@ import androidx.glance.semantics.semantics
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.PlaybackPendingIntentBuilder
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
 import coil3.request.allowHardware
 import coil3.toBitmap
 import com.absreader.MainActivity
 import com.absreader.R
+import com.absreader.audio.AudioPlaybackService
 import com.absreader.audio.AudioPlayerController
 import com.absreader.audio.AudioState
 import com.absreader.audio.ListeningRepository
@@ -242,7 +247,11 @@ class AudiobookWidget : GlanceAppWidget() {
     private fun Buttons(audio: WidgetAudio) {
         val context = LocalContext.current
         // Nothing loaded (the app was closed): play opens the app and starts the book; the jumps open the player.
-        val toggle: Action = if (audio.loaded) callback(TOGGLE, audio.itemId)
+        // Loaded, play and pause go to the playback service as a media button, the way the media
+        // notification's button does: started as a foreground service from the widget, it may run in
+        // the background (Android 12+ refuses an ordinary start there, and the book would play with
+        // no notification and no foreground service).
+        val toggle: Action = if (audio.loaded) actionStartService(playPauseIntent(context), isForegroundService = !audio.playing)
         else actionStartActivity(MainActivity.playerIntent(context, audio.itemId, play = true))
         val back: Action = if (audio.loaded) callback(BACK, audio.itemId) else actionStartActivity(MainActivity.playerIntent(context, audio.itemId, play = false))
         val forward: Action = if (audio.loaded) callback(FORWARD, audio.itemId) else actionStartActivity(MainActivity.playerIntent(context, audio.itemId, play = false))
@@ -269,6 +278,11 @@ class AudiobookWidget : GlanceAppWidget() {
             modifier = GlanceModifier.size(sizeDp.dp).padding(2.dp).clickable(action),
         )
     }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private fun playPauseIntent(context: Context): Intent =
+        // No session id: the service hands the media button to the player's current session.
+        PlaybackPendingIntentBuilder.createMediaButtonIntent(context, Player.COMMAND_PLAY_PAUSE, null, null, AudioPlaybackService::class.java)
 
     private fun callback(action: String, itemId: String): Action =
         actionRunCallback<AudiobookWidgetAction>(actionParametersOf(AudiobookWidgetAction.ActionKey to action, AudiobookWidgetAction.ItemKey to itemId))
@@ -306,7 +320,9 @@ class AudiobookWidgetAction : ActionCallback {
             val state = player.state.value
             val loaded = state.active && state.itemId == itemId && !state.loading && state.error == null
             when (parameters[ActionKey]) {
-                AudiobookWidget.TOGGLE -> if (loaded) player.togglePlay() else if (itemId != null) player.play(itemId)
+                // From a widget drawn before this update: only for the book that's loaded (opening
+                // another from here would start it in the background, without the service).
+                AudiobookWidget.TOGGLE -> if (loaded) player.togglePlay()
                 AudiobookWidget.BACK -> if (loaded) player.jumpBack()
                 AudiobookWidget.FORWARD -> if (loaded) player.jumpForward()
             }
