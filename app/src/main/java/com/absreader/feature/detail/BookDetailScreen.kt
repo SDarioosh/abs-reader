@@ -107,6 +107,7 @@ class BookDetailViewModel @Inject constructor(
     private val annotationDao: com.absreader.data.db.AnnotationDao,
     private val listeningRepo: com.absreader.audio.ListeningRepository,
     private val player: com.absreader.audio.AudioPlayerController,
+    private val audioDownloads: com.absreader.download.AudioDownloads,
 ) : ViewModel() {
 
     private val remote = MutableStateFlow<Triple<Boolean, String?, AbsLibraryItem?>>(Triple(true, null, null))
@@ -321,6 +322,35 @@ class BookDetailViewModel @Inject constructor(
         player.play(itemId.value ?: return)
     }
 
+    /** The audiobook's download, separate from the ebook's ([state]'s `download`). */
+    val audioDownload: StateFlow<com.absreader.download.AudioDownloadState> =
+        combine(itemId, accounts.activeAccount) { id, account -> id to account }.flatMapLatest { (id, account) ->
+            if (id == null || account == null) flowOf(com.absreader.download.AudioDownloadState.None)
+            else audioDownloads.observe(account.id, id)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), com.absreader.download.AudioDownloadState.None)
+
+    fun downloadAudio() {
+        val account = accounts.activeAccount.value ?: return
+        val id = itemId.value ?: return
+        val s = state.value
+        val title = s.title.ifBlank { "Untitled" }
+        val author = s.item?.media?.metadata?.displayAuthor ?: s.cached?.author
+        viewModelScope.launch { audioDownloads.enqueue(account.id, id, title, author) }
+    }
+
+    fun cancelAudioDownload() {
+        val account = accounts.activeAccount.value ?: return
+        val id = itemId.value ?: return
+        viewModelScope.launch { audioDownloads.cancel(account.id, id) }
+    }
+
+    fun deleteAudioDownload() {
+        val account = accounts.activeAccount.value ?: return
+        val id = itemId.value ?: return
+        player.onDownloadRemoved(id)
+        viewModelScope.launch { audioDownloads.delete(account.id, id) }
+    }
+
     fun load(id: String) {
         if (itemId.value == id) return
         itemId.value = id
@@ -490,7 +520,7 @@ fun BookDetailScreen(
                         }
                         if (state.downloaded) {
                             DropdownMenuItem(
-                                text = { Text("Remove download") },
+                                text = { Text(if (state.hasAudio) "Remove ebook download" else "Remove download") },
                                 onClick = { menu = false; viewModel.deleteDownload() },
                             )
                         }
@@ -556,16 +586,26 @@ private fun DetailContent(
             }
         }
 
-        if (state.hasAudio) {
+        val audioDownload by viewModel.audioDownload.collectAsStateWithLifecycle()
+        // Offline the item isn't loaded, but a downloaded audiobook still plays.
+        val hasAudio = state.hasAudio || audioDownload != com.absreader.download.AudioDownloadState.None
+        if (hasAudio) {
             val listening by viewModel.listening.collectAsStateWithLifecycle()
-            ListenButton(listening) {
-                viewModel.listen()
-                onListen()
-            }
+            ListenButton(
+                listening,
+                audioDownload,
+                onListen = {
+                    viewModel.listen()
+                    onListen()
+                },
+                onDownload = viewModel::downloadAudio,
+                onCancel = viewModel::cancelAudioDownload,
+                onDelete = viewModel::deleteAudioDownload,
+            )
         }
         if (!state.supported) {
             // An audiobook without an ebook is normal; only say so when there's nothing to play either.
-            if (state.format != null || !state.hasAudio) {
+            if (state.format != null || !hasAudio) {
                 Text(
                     if (state.format == null) "This item has no ebook file." else
                         "${state.format!!.uppercase()} isn't supported yet. EPUB, PDF and CBZ are.",
@@ -626,7 +666,14 @@ private fun DetailContent(
 }
 
 @Composable
-private fun ListenButton(listening: com.absreader.data.db.ListeningEntity?, onClick: () -> Unit) {
+private fun ListenButton(
+    listening: com.absreader.data.db.ListeningEntity?,
+    download: com.absreader.download.AudioDownloadState,
+    onListen: () -> Unit,
+    onDownload: () -> Unit,
+    onCancel: () -> Unit,
+    onDelete: () -> Unit,
+) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (listening != null && (listening.currentTime > 0 || listening.isFinished)) {
             LinearProgressIndicator(progress = { listening.progress.toFloat() }, modifier = Modifier.fillMaxWidth())
@@ -637,11 +684,53 @@ private fun ListenButton(listening: com.absreader.data.db.ListeningEntity?, onCl
                 style = MaterialTheme.typography.bodySmall,
             )
         }
-        Button(onClick = onClick) {
-            Icon(Icons.Filled.Headphones, null)
-            val started = listening != null && listening.currentTime > 0 && !listening.isFinished
-            Text(if (started) "  Continue listening" else "  Listen")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Button(onClick = onListen) {
+                Icon(Icons.Filled.Headphones, null)
+                val started = listening != null && listening.currentTime > 0 && !listening.isFinished
+                Text(if (started) "  Continue listening" else "  Listen")
+            }
+            AudioDownloadButtons(download, onDownload, onCancel, onDelete)
         }
+        when (download) {
+            is com.absreader.download.AudioDownloadState.Failed ->
+                Text(download.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            is com.absreader.download.AudioDownloadState.Queued ->
+                Text(
+                    if (download.wifiOnly) "Waiting for Wi-Fi. You can change this in Settings." else "Waiting for a connection.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            is com.absreader.download.AudioDownloadState.Downloaded ->
+                Text("Downloaded · plays without a connection", style = MaterialTheme.typography.bodySmall)
+            else -> Unit
+        }
+    }
+}
+
+/** Download, Downloading n% (with Cancel) or Delete download, for the audio files only. */
+@Composable
+private fun AudioDownloadButtons(
+    download: com.absreader.download.AudioDownloadState,
+    onDownload: () -> Unit,
+    onCancel: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    when (download) {
+        com.absreader.download.AudioDownloadState.None ->
+            OutlinedButton(onClick = onDownload) { Text("Download") }
+        is com.absreader.download.AudioDownloadState.Queued, is com.absreader.download.AudioDownloadState.Running -> {
+            val percent = (download as? com.absreader.download.AudioDownloadState.Running)?.percent ?: -1
+            OutlinedButton(onClick = onCancel) {
+                LoadingIndicator(small = 18.dp)
+                Text(if (percent >= 0) "  Downloading $percent% · Cancel" else "  Downloading… · Cancel")
+            }
+        }
+        is com.absreader.download.AudioDownloadState.Failed -> {
+            OutlinedButton(onClick = onDownload) { Text("Resume download") }
+            androidx.compose.material3.TextButton(onClick = onCancel) { Text("Cancel") }
+        }
+        is com.absreader.download.AudioDownloadState.Downloaded ->
+            OutlinedButton(onClick = onDelete) { Text("Delete download") }
     }
 }
 
@@ -664,7 +753,8 @@ private fun ReadButtons(state: BookDetailState, viewModel: BookDetailViewModel) 
                     Text(if (started) "  Continue reading" else "  Read")
                 }
                 if (!state.downloaded) {
-                    OutlinedButton(onClick = viewModel::download) { Text("Download") }
+                    // "Download" next to Listen is the audiobook's; this one is the ebook file's.
+                    OutlinedButton(onClick = viewModel::download) { Text(if (state.hasAudio) "Download ebook" else "Download") }
                 }
                 if (d is DownloadState.Failed) {
                     Text(d.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)

@@ -39,6 +39,7 @@ data class RemoteProgressChange(val accountId: String, val itemId: String, val p
 class LiveSyncManager @Inject constructor(
     private val accounts: AccountRepository,
     private val progress: ProgressRepository,
+    private val listening: com.absreader.audio.ListeningRepository,
     private val json: Json,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
@@ -149,10 +150,12 @@ class LiveSyncManager @Inject constructor(
                 runCatching { progress.applyRemoteAll(accountId, batch.records) }.getOrDefault(emptyList()).forEach { remote ->
                     _changes.tryEmit(RemoteProgressChange(accountId, remote.libraryItemId, remote.ebookProgress ?: 0.0))
                 }
+                // Audiobook positions from other devices, kept apart from reading.
+                runCatching { listening.applyRemoteAll(accountId, batch.records) }
                 // A book missing from the whole list may have been marked unread elsewhere.
                 val client = batch.completeFrom ?: continue
                 if (runCatching { progress.hasMissing(accountId, batch.records) }.getOrDefault(false)) {
-                    runCatching { progress.pullAll(accountId, client) }
+                    runCatching { listening.applyRemoteAll(accountId, progress.pullAll(accountId, client)) }
                 }
             }
         }

@@ -119,6 +119,20 @@ class SettingsRepository @Inject constructor(
         store.edit { if (uri == null) it.remove(SLEEP_COVER_FOLDER) else it[SLEEP_COVER_FOLDER] = uri }
     }
 
+    /** Audiobook downloads wait for Wi-Fi (an unmetered network). On until turned off. */
+    val audioDownloadWifiOnly: Flow<Boolean> = store.data.map { it[AUDIO_DOWNLOAD_WIFI_ONLY] ?: true }.distinctUntilChanged()
+
+    suspend fun setAudioDownloadWifiOnly(enabled: Boolean) {
+        store.edit { it[AUDIO_DOWNLOAD_WIFI_ONLY] = enabled }
+    }
+
+    /** Audiobooks that aren't downloaded may stream on mobile data. On until turned off. */
+    val streamOnMobileData: Flow<Boolean> = store.data.map { it[STREAM_ON_MOBILE_DATA] ?: true }.distinctUntilChanged()
+
+    suspend fun setStreamOnMobileData(enabled: Boolean) {
+        store.edit { it[STREAM_ON_MOBILE_DATA] = enabled }
+    }
+
     private fun Preferences.readerSettings(): ReaderSettings =
         this[READER]?.let { runCatching { json.decodeFromString<ReaderSettings>(it) }.getOrNull() } ?: ReaderSettings()
 
@@ -134,5 +148,7 @@ class SettingsRepository @Inject constructor(
         val LAST_UPDATE_CHECK = longPreferencesKey("last_update_check")
         val SKIPPED_UPDATE = stringPreferencesKey("skipped_update_version")
         val SLEEP_COVER_FOLDER = stringPreferencesKey("sleep_cover_folder")
+        val AUDIO_DOWNLOAD_WIFI_ONLY = booleanPreferencesKey("audio_download_wifi_only")
+        val STREAM_ON_MOBILE_DATA = booleanPreferencesKey("stream_on_mobile_data")
     }
 }

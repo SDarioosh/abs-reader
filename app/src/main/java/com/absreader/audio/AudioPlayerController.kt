@@ -16,6 +16,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -25,7 +26,9 @@ import com.absreader.MainActivity
 import com.absreader.data.AccountRepository
 import com.absreader.data.BookRepository
 import com.absreader.data.db.AccountEntity
+import com.absreader.data.prefs.SettingsRepository
 import com.absreader.di.ApplicationScope
+import com.absreader.download.AudioDownloads
 import com.absreader.sync.abs.AbsClient
 import com.absreader.sync.abs.AbsDeviceInfo
 import com.absreader.sync.abs.AbsException
@@ -45,17 +48,16 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import okhttp3.Interceptor
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -78,16 +80,20 @@ data class AudioState(
     val speed: Float = 1f,
     val sleepTimer: AudioSleepTimer = AudioSleepTimer.Off,
     val error: String? = null,
+    /** Playing the downloaded files rather than streaming. */
+    val local: Boolean = false,
 ) {
     val chapter: ChapterSpan? get() = chapters.getOrNull(chapterIndex)
 }
 
 /**
- * Plays audiobooks from Audiobookshelf. Opens a playback session on the server, streams its files
- * with the account's own HTTP client, and reports the position: to the session every
- * [SYNC_INTERVAL_MS] while playing and on every pause (the server saves it as progress), and to the
- * local copy, from which Hardcover is updated. When the server can't be reached the position is
- * kept and pushed later.
+ * Plays audiobooks from Audiobookshelf. Plays the downloaded files when the book is on the device
+ * ([AudioDownloads]), otherwise streams the server's files with the account's own HTTP client. A
+ * playback session is opened on the server whenever it can be reached, and the position reported:
+ * to the session while playing (every 15 seconds, or every minute on a metered network, see
+ * [NetworkPolicy]) and on every pause, so the server saves it as progress; and to the local copy,
+ * from which Hardcover is updated. Without a session (offline with a download) the position is
+ * kept here and pushed later with a progress update.
  *
  * All player calls happen on the main thread.
  */
@@ -100,6 +106,8 @@ class AudioPlayerController @Inject constructor(
     private val listening: ListeningRepository,
     private val trackers: TrackerRepository,
     private val tts: TtsController,
+    private val downloads: AudioDownloads,
+    private val settings: SettingsRepository,
     @ApplicationScope private val background: CoroutineScope,
 ) {
     private val main = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -113,21 +121,26 @@ class AudioPlayerController @Inject constructor(
     val sessionFlow: StateFlow<MediaSession?> = _session.asStateFlow()
     val session: MediaSession? get() = _session.value
 
-    /** What is loaded: the server session, the account and how its files map onto the book. */
+    /**
+     * What is loaded: the account, the server session (null when playing a download offline) and
+     * how the files map onto the book.
+     */
     private class Loaded(
         val account: AccountEntity,
         val client: AbsClient,
         val itemId: String,
-        val serverSession: AbsPlaybackSession,
+        val serverSession: AbsPlaybackSession?,
         val timeline: AudioTimeline,
         val player: ExoPlayer,
+        /** Playing downloaded files. */
+        val local: Boolean,
     ) {
         /** Wall-clock time listened since the last sync that went through, in ms. */
         var unsyncedListenedMs = 0L
         var playingSince: Long? = null
         var lastSyncAt = 0L
         /** False once the server has dropped the session (e.g. it restarted): positions go by progress instead. */
-        var sessionOpen = true
+        var sessionOpen = serverSession != null
     }
 
     private var loaded: Loaded? = null
@@ -160,40 +173,81 @@ class AudioPlayerController @Inject constructor(
         release(closeOnServer = true)
         _state.value = AudioState(active = true, loading = true, itemId = itemId, speed = _state.value.speed)
         val (account, client) = accounts.activeClient() ?: return fail(itemId, "Sign in to listen.")
-        val okHttp = accounts.okHttp(account).newBuilder().addInterceptor(BearerInterceptor(client)).build()
-        val cover = background.async { runCatching { fetchCover(okHttp, client.coverUrl(itemId)) }.getOrNull() }
-        val serverSession = try {
-            client.startPlayback(itemId, playRequest())
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            return fail(itemId, e.message ?: "Couldn't start the audiobook.")
+        val okHttp = accounts.okHttp(account).newBuilder().addInterceptor(AbsBearerInterceptor(client)).build()
+        val download = downloads.playable(account.id, itemId)
+        val cover = background.async {
+            download?.cover?.let { file -> runCatching { file.readBytes() }.getOrNull() }
+                ?: runCatching { fetchCover(okHttp, client.coverUrl(itemId)) }.getOrNull()
         }
-        if (serverSession.audioTracks.isEmpty()) return fail(itemId, "This item has no audio files.")
-        val tracks = serverSession.audioTracks.sortedBy { it.startOffset }
-        val timeline = AudioTimeline(
-            tracks.map { TrackSpan(it.startOffset, it.duration) },
-            serverSession.chapters.map { ChapterSpan(it.start, it.end, it.title) },
-            serverSession.duration,
-        )
+        val serverSession: AbsPlaybackSession? = if (download != null) {
+            // Downloaded: play from the device either way. A session, when the server answers soon,
+            // keeps the position synced live; otherwise it's saved here and pushed later.
+            withTimeoutOrNull(LOCAL_SESSION_TIMEOUT_MS) {
+                try {
+                    client.startPlayback(itemId, playRequest(forceDirectPlay = true))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        } else {
+            if (!NetworkPolicy.mayStream(NetworkPolicy.isMetered(app), settings.streamOnMobileData.first())) {
+                return fail(itemId, "Streaming on mobile data is off in Settings. Connect to Wi-Fi, or download the audiobook first.")
+            }
+            val session = try {
+                client.startPlayback(itemId, playRequest(forceDirectPlay = false))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return fail(itemId, e.message ?: "Couldn't start the audiobook.")
+            }
+            if (session.audioTracks.isEmpty()) return fail(itemId, "This item has no audio files.")
+            session
+        }
+        val title = serverSession?.displayTitle ?: download?.title
+        val author = serverSession?.displayAuthor ?: download?.author
+        val timeline: AudioTimeline
+        val uris: List<Pair<Uri, String?>>
+        if (download != null) {
+            val chapters = download.chapters.ifEmpty { serverSession?.chapters?.map { ChapterSpan(it.start, it.end, it.title) }.orEmpty() }
+            timeline = AudioTimeline(download.tracks.map { TrackSpan(it.startOffset, it.duration) }, chapters, download.duration)
+            uris = download.tracks.sortedBy { it.startOffset }.map { Uri.fromFile(it.file) to null }
+        } else {
+            val tracks = serverSession!!.audioTracks.sortedBy { it.startOffset }
+            timeline = AudioTimeline(
+                tracks.map { TrackSpan(it.startOffset, it.duration) },
+                serverSession.chapters.map { ChapterSpan(it.start, it.end, it.title) },
+                serverSession.duration,
+            )
+            uris = tracks.map { track ->
+                Uri.parse(client.baseUrl + track.contentUrl) to
+                    MimeTypes.APPLICATION_M3U8.takeIf { track.mimeType?.contains("mpegurl", ignoreCase = true) == true }
+            }
+        }
         // A position saved here and not yet sent (listened offline) is newer than the server's.
-        val local = listening.get(account.id, itemId)
-        val start = if (local != null && local.dirty && !local.isFinished) local.currentTime else serverSession.currentTime
+        val saved = listening.get(account.id, itemId)
+        val start = when {
+            saved != null && saved.dirty && !saved.isFinished -> saved.currentTime
+            serverSession != null -> serverSession.currentTime
+            saved != null && !saved.isFinished -> saved.currentTime
+            else -> 0.0
+        }
         val artwork = cover.await()
 
-        val player = buildPlayer(okHttp)
+        val player = buildPlayer(okHttp, local = download != null)
         val metadata = MediaMetadata.Builder()
-            .setTitle(serverSession.displayTitle)
-            .setArtist(serverSession.displayAuthor)
-            .setAlbumTitle(serverSession.displayTitle)
+            .setTitle(title)
+            .setArtist(author)
+            .setAlbumTitle(title)
             .setMediaType(MediaMetadata.MEDIA_TYPE_AUDIO_BOOK)
             .apply { if (artwork != null) setArtworkData(artwork, MediaMetadata.PICTURE_TYPE_FRONT_COVER) }
             .build()
-        val items = tracks.map { track ->
+        val items = uris.mapIndexed { index, (uri, mimeType) ->
             MediaItem.Builder()
-                .setUri(Uri.parse(client.baseUrl + track.contentUrl))
-                .setMediaId("$itemId#${track.index}")
-                .apply { if (track.mimeType?.contains("mpegurl", ignoreCase = true) == true) setMimeType(MimeTypes.APPLICATION_M3U8) }
+                .setUri(uri)
+                .setMediaId("$itemId#$index")
+                .apply { if (mimeType != null) setMimeType(mimeType) }
                 .setMediaMetadata(metadata)
                 .build()
         }
@@ -203,7 +257,7 @@ class AudioPlayerController @Inject constructor(
         player.prepare()
         player.playWhenReady = playWhenReady
 
-        val current = Loaded(account, client, itemId, serverSession, timeline, player)
+        val current = Loaded(account, client, itemId, serverSession, timeline, player, local = download != null)
         loaded = current
         player.addListener(listenerFor(current))
         _session.value = MediaSession.Builder(app, SkipPlayer(player))
@@ -213,8 +267,9 @@ class AudioPlayerController @Inject constructor(
         _state.update {
             it.copy(
                 loading = false,
-                title = serverSession.displayTitle,
-                author = serverSession.displayAuthor,
+                local = download != null,
+                title = title,
+                author = author,
                 coverUrl = client.coverUrl(itemId),
                 position = start,
                 duration = timeline.duration,
@@ -303,6 +358,17 @@ class AudioPlayerController @Inject constructor(
         }
     }
 
+    /** Stops playback when the download being played was removed. */
+    fun onDownloadRemoved(itemId: String) {
+        val current = loaded ?: return
+        if (current.itemId == itemId && current.local) stop()
+    }
+
+    /** Stops playback of an account that is signing out. */
+    fun stopIfAccount(accountId: String) {
+        if (loaded?.account?.id == accountId) stop()
+    }
+
     private fun position(): Double {
         val current = loaded ?: return _state.value.position
         return current.timeline.positionOf(current.player.currentMediaItemIndex, current.player.currentPosition)
@@ -317,9 +383,13 @@ class AudioPlayerController @Inject constructor(
             _state.update { it.copy(sleepTimer = AudioSleepTimer.Off) }
         }
         _state.update { it.copy(position = pos, chapterIndex = current.timeline.chapterIndexAt(pos)) }
-        if (current.player.isPlaying && SystemClock.elapsedRealtime() - current.lastSyncAt >= SYNC_INTERVAL_MS) {
-            current.lastSyncAt = SystemClock.elapsedRealtime()
-            main.launch { sync(current, finished = false) }
+        if (current.player.isPlaying) {
+            val elapsed = SystemClock.elapsedRealtime() - current.lastSyncAt
+            // The network is only looked at once the shorter interval is up.
+            if (elapsed >= NetworkPolicy.SYNC_UNMETERED_MS && elapsed >= NetworkPolicy.sessionSyncIntervalMs(NetworkPolicy.isMetered(app))) {
+                current.lastSyncAt = SystemClock.elapsedRealtime()
+                main.launch { sync(current, finished = false) }
+            }
         }
     }
 
@@ -368,9 +438,10 @@ class AudioPlayerController @Inject constructor(
         current.playingSince?.let { current.playingSince = now }
         current.unsyncedListenedMs = listenedMs
         var onServer = false
-        if (current.sessionOpen && !finished) {
+        val session = current.serverSession
+        if (session != null && current.sessionOpen && !finished) {
             try {
-                current.client.syncSession(current.serverSession.id, AbsSessionSync(pos, listenedMs / 1000.0, duration))
+                current.client.syncSession(session.id, AbsSessionSync(pos, listenedMs / 1000.0, duration))
                 current.unsyncedListenedMs = 0
                 onServer = true
             } catch (e: CancellationException) {
@@ -401,29 +472,32 @@ class AudioPlayerController @Inject constructor(
         // Finish on the application scope: closing the player screen mustn't lose the last position.
         background.launch {
             var onServer = false
-            if (closeOnServer && current.sessionOpen) {
+            val session = current.serverSession
+            if (closeOnServer && session != null && current.sessionOpen) {
                 onServer = runCatching {
-                    current.client.closeSession(current.serverSession.id, AbsSessionSync(pos, listenedMs / 1000.0, current.timeline.duration))
+                    current.client.closeSession(session.id, AbsSessionSync(pos, listenedMs / 1000.0, current.timeline.duration))
                 }.isSuccess && !finished
             }
             listening.save(current.account.id, current.itemId, if (finished) current.timeline.duration else pos, current.timeline.duration, finished, onServer)
         }
     }
 
-    private fun buildPlayer(okHttp: OkHttpClient): ExoPlayer =
+    private fun buildPlayer(okHttp: OkHttpClient, local: Boolean): ExoPlayer =
         ExoPlayer.Builder(app)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(OkHttpDataSource.Factory(okHttp)))
+            // Local files through the file data source, everything else through the account's client.
+            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(app, OkHttpDataSource.Factory(okHttp))))
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(),
                 /* handleAudioFocus = */ true,
             )
             .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setWakeMode(if (local) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NETWORK)
             .setSeekBackIncrementMs(JUMP_BACK_MS)
             .setSeekForwardIncrementMs(JUMP_FORWARD_MS)
             .build()
 
-    private fun playRequest() = AbsPlayRequest(
+    /** [forceDirectPlay] when the files are on the device: the session is only for syncing, so nothing is transcoded. */
+    private fun playRequest(forceDirectPlay: Boolean) = AbsPlayRequest(
         deviceInfo = AbsDeviceInfo(
             deviceId = deviceId(),
             clientName = "ABS Reader",
@@ -432,7 +506,7 @@ class AudioPlayerController @Inject constructor(
             model = Build.MODEL,
             sdkVersion = Build.VERSION.SDK_INT,
         ),
-        forceDirectPlay = false,
+        forceDirectPlay = forceDirectPlay,
         forceTranscode = false,
         supportedMimeTypes = SUPPORTED_MIME_TYPES,
         mediaPlayer = "exoplayer",
@@ -464,22 +538,6 @@ class AudioPlayerController @Inject constructor(
         else -> "Playback stopped: ${error.errorCodeName}."
     }
 
-    /** Adds the account's current token to every audio request, refreshing it once on a 401. */
-    private class BearerInterceptor(private val client: AbsClient) : Interceptor {
-        override fun intercept(chain: Interceptor.Chain): Response {
-            val token = runBlocking { client.accessToken() }
-            val response = chain.proceed(chain.request().withToken(token))
-            if (response.code != 401) return response
-            response.close()
-            val refreshed = runCatching { runBlocking { client.refreshAccessToken() } }.getOrDefault(false)
-            val retryToken = if (refreshed) runBlocking { client.accessToken() } else token
-            return chain.proceed(chain.request().withToken(retryToken))
-        }
-
-        private fun Request.withToken(token: String?): Request =
-            if (token == null) this else newBuilder().header("Authorization", "Bearer $token").build()
-    }
-
     /**
      * The notification's and headset's next and previous buttons jump within the book instead of
      * moving between its files, which mean nothing to the listener.
@@ -507,7 +565,8 @@ class AudioPlayerController @Inject constructor(
     }
 
     companion object {
-        const val SYNC_INTERVAL_MS = 15_000L
+        /** How long a downloaded book waits for the server's session before playing without one. */
+        private const val LOCAL_SESSION_TIMEOUT_MS = 4_000L
         const val JUMP_BACK_MS = 10_000L
         const val JUMP_FORWARD_MS = 30_000L
         private const val MAX_COVER_BYTES = 2 * 1024 * 1024

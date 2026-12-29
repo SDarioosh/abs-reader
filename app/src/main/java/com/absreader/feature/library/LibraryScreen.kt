@@ -61,12 +61,14 @@ fun LibraryScreen(
     readBook: (String) -> Unit,
     modifier: Modifier = Modifier,
     onSignInAgain: (accountId: String) -> Unit = {},
+    openPlayer: (String) -> Unit = openBook,
     viewModel: LibraryViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val signInExpired by viewModel.signInExpired.collectAsStateWithLifecycle()
     val books by viewModel.books.collectAsStateWithLifecycle()
     val continueReading by viewModel.continueReading.collectAsStateWithLifecycle()
+    val continueListening by viewModel.continueListening.collectAsStateWithLifecycle()
 
     Scaffold(
         modifier = modifier,
@@ -121,7 +123,7 @@ fun LibraryScreen(
                         MessageState(state.error!!, actionLabel = "Try again", onAction = viewModel::refresh)
                     state.loading && books.isEmpty() && state.series.isEmpty() && state.authors.isEmpty() ->
                         LoadingState()
-                    mode == LibraryMode.Books && books.isEmpty() && continueReading.isEmpty() ->
+                    mode == LibraryMode.Books && books.isEmpty() && continueReading.isEmpty() && continueListening.isEmpty() ->
                         MessageState(emptyMessage(state))
                     mode == LibraryMode.Books -> BookGrid(
                         books = books,
@@ -129,16 +131,23 @@ fun LibraryScreen(
                         loadingMore = state.loadingMore,
                         canLoadMore = state.canLoadMore,
                         onLoadMore = viewModel::loadMore,
-                        header = if (state.query.isBlank() && continueReading.isNotEmpty()) {
+                        header = if (state.query.isBlank() && (continueReading.isNotEmpty() || continueListening.isNotEmpty())) {
                             {
-                                item(span = { GridItemSpan(maxLineSpan) }) {
-                                    // Books read on another device may not be downloaded here yet: show their page instead.
-                                    ContinueReadingRow(
-                                        continueReading,
-                                        onOpen = { b -> if (b.downloaded) readBook(b.itemId) else openBook(b.itemId) },
-                                        onRemove = { viewModel.hideFromContinueReading(it.itemId) },
-                                        onMarkUnread = { viewModel.markUnread(it.itemId) },
-                                    )
+                                if (continueListening.isNotEmpty()) {
+                                    item(span = { GridItemSpan(maxLineSpan) }) {
+                                        ContinueListeningRow(continueListening, onOpen = { openPlayer(it.itemId) }, onDetails = { openBook(it.itemId) })
+                                    }
+                                }
+                                if (continueReading.isNotEmpty()) {
+                                    item(span = { GridItemSpan(maxLineSpan) }) {
+                                        // Books read on another device may not be downloaded here yet: show their page instead.
+                                        ContinueReadingRow(
+                                            continueReading,
+                                            onOpen = { b -> if (b.downloaded) readBook(b.itemId) else openBook(b.itemId) },
+                                            onRemove = { viewModel.hideFromContinueReading(it.itemId) },
+                                            onMarkUnread = { viewModel.markUnread(it.itemId) },
+                                        )
+                                    }
                                 }
                                 item(span = { GridItemSpan(maxLineSpan) }) {
                                     Text(
@@ -188,6 +197,42 @@ fun LibraryScreen(
 
 private fun emptyMessage(state: LibraryUiState) =
     if (state.query.isNotBlank()) "No ebooks match \"${state.query}\"." else "This library has no ebooks yet."
+
+/** Audiobooks in progress. A tap opens the player; a long press offers the book's page. */
+@Composable
+private fun ContinueListeningRow(
+    books: List<com.absreader.ui.components.UiBook>,
+    onOpen: (com.absreader.ui.components.UiBook) -> Unit,
+    onDetails: (com.absreader.ui.components.UiBook) -> Unit,
+) {
+    var menuFor by remember { mutableStateOf<String?>(null) }
+    Column {
+        Text(
+            "Continue listening",
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+        )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
+            items(books, key = { it.itemId }) { book ->
+                Box {
+                    BookTile(
+                        book,
+                        onClick = { onOpen(book) },
+                        modifier = Modifier.width(112.dp),
+                        onLongClick = { menuFor = book.itemId },
+                        onLongClickLabel = "More options",
+                    )
+                    DropdownMenu(expanded = menuFor == book.itemId, onDismissRequest = { menuFor = null }) {
+                        DropdownMenuItem(
+                            text = { Text("Show book") },
+                            onClick = { menuFor = null; onDetails(book) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun ContinueReadingRow(

@@ -87,4 +87,5 @@ object AppModule {
     @Provides fun trackerLinkDao(db: AppDatabase): com.absreader.data.db.TrackerLinkDao = db.trackerLinkDao()
     @Provides fun readingSessionDao(db: AppDatabase): com.absreader.data.db.ReadingSessionDao = db.readingSessionDao()
     @Provides fun listeningDao(db: AppDatabase): com.absreader.data.db.ListeningDao = db.listeningDao()
+    @Provides fun audioDownloadDao(db: AppDatabase): com.absreader.data.db.AudioDownloadDao = db.audioDownloadDao()
 }

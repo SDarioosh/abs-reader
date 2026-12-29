@@ -116,6 +116,10 @@ data class AbsBookMedia(
     val numTracks: Int? = null,
     val duration: Double? = null,
     val tags: List<String> = emptyList(),
+    /** Present on expanded items: the audio files in playing order, for downloads. */
+    val tracks: List<AbsAudioTrack> = emptyList(),
+    /** Present on expanded items. */
+    val chapters: List<AbsChapter> = emptyList(),
 ) {
     val resolvedEbookFormat: String? get() = ebookFile?.ebookFormat ?: ebookFormat
 }
@@ -240,8 +244,8 @@ data class AbsPlaybackSession(
 data class AbsChapter(
     val id: Int = 0,
     /** Seconds over the whole book. */
-    val start: Double,
-    val end: Double,
+    val start: Double = 0.0,
+    val end: Double = 0.0,
     val title: String = "",
 )
 
@@ -253,8 +257,11 @@ data class AbsAudioTrack(
     val duration: Double = 0.0,
     val title: String? = null,
     /** Server-relative path; needs the bearer token. */
-    val contentUrl: String,
+    val contentUrl: String = "",
     val mimeType: String? = null,
+    /** The file's id on the server (inode), which `/api/items/:id/file/:ino` takes. Absent on HLS tracks. */
+    val ino: String? = null,
+    val metadata: AbsFileMetadata? = null,
 )
 
 /** `POST /api/session/:id/sync`, which also updates the user's progress on the server. */

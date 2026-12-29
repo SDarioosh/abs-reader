@@ -179,3 +179,51 @@ data class ListeningEntity(
     /** 0..1 over the whole book. */
     val progress: Double get() = if (isFinished) 1.0 else if (duration > 0) (currentTime / duration).coerceIn(0.0, 1.0) else 0.0
 }
+
+/**
+ * An audiobook downloaded (or being downloaded) for offline listening. Holds what the player needs
+ * without the server: the length and the chapters; the files are in [AudioFileEntity].
+ */
+@Entity(tableName = "audio_downloads", primaryKeys = ["accountId", "itemId"])
+data class AudioDownloadEntity(
+    val accountId: String,
+    val itemId: String,
+    val title: String,
+    val author: String?,
+    /** The book's length in seconds; 0 until the worker has read the item. */
+    val duration: Double,
+    /** The chapters as JSON (`[{"start":0.0,"end":61.5,"title":"…"}]`). */
+    val chaptersJson: String,
+    /** Absolute path of the folder holding the files. */
+    val directory: String,
+    /** Sum of the files' sizes, in bytes. */
+    val totalBytes: Long,
+    val createdAt: Long,
+    /** When the last file finished; null while the download is incomplete. */
+    val completedAt: Long? = null,
+)
+
+/** One audio file of a downloaded audiobook, in playing order. */
+@Entity(
+    tableName = "audio_files",
+    primaryKeys = ["accountId", "itemId", "ino"],
+    indices = [Index("accountId", "itemId")],
+)
+data class AudioFileEntity(
+    val accountId: String,
+    val itemId: String,
+    /** The file's id on the server. */
+    val ino: String,
+    /** Place in the book, from 0. */
+    val position: Int,
+    /** Where the file starts in the book, in seconds. */
+    val startOffset: Double,
+    val duration: Double,
+    val mimeType: String?,
+    /** Size on the server in bytes; 0 when it didn't say. */
+    val size: Long,
+    /** Name of the file in the download folder. */
+    val fileName: String,
+    /** True once the whole file is on the device. */
+    val done: Boolean,
+)

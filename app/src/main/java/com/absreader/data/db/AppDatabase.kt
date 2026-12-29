@@ -15,13 +15,14 @@ class Converters {
     entities = [
         AccountEntity::class, BookEntity::class, ProgressEntity::class,
         AnnotationEntity::class, ReadingSessionEntity::class, TrackerLinkEntity::class,
-        ListeningEntity::class,
+        ListeningEntity::class, AudioDownloadEntity::class, AudioFileEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = true,
     autoMigrations = [
         AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4),
         AutoMigration(from = 4, to = 5), AutoMigration(from = 5, to = 6), AutoMigration(from = 6, to = 7),
+        AutoMigration(from = 7, to = 8),
     ],
 )
 @TypeConverters(Converters::class)
@@ -33,4 +34,5 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun readingSessionDao(): ReadingSessionDao
     abstract fun trackerLinkDao(): TrackerLinkDao
     abstract fun listeningDao(): ListeningDao
+    abstract fun audioDownloadDao(): AudioDownloadDao
 }

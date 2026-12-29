@@ -228,12 +228,14 @@ class ProgressRepository @Inject constructor(
     /**
      * Fetches the user's whole progress list. Books whose server record is gone (marked unread
      * on another device, e.g. "Discard progress" in the ABS web app) are reset to unread here.
+     * Returns the list, which also holds audiobook positions (see `ListeningRepository`).
      */
-    suspend fun pullAll(accountId: String, client: AbsClient) {
+    suspend fun pullAll(accountId: String, client: AbsClient): List<AbsMediaProgress> {
         val requestedAt = clock.now(ClockOffsets.serverOf(accountId))
         val all = client.me().mediaProgress
         applyRemoteAll(accountId, all)
         resetMissing(accountId, all, requestedAt)
+        return all
     }
 
     /**

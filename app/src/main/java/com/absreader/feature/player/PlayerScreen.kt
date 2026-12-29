@@ -124,6 +124,9 @@ fun PlayerScreen(itemId: String, onBack: () -> Unit, viewModel: PlayerViewModel 
                 overflow = TextOverflow.Ellipsis,
             )
             state.author?.let { Text(it, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary) }
+            if (state.local) {
+                Text("Playing the download", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
 
             when {
                 state.loading -> LoadingIndicator()

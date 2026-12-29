@@ -194,6 +194,7 @@ class AccountRepository @Inject constructor(
     /** Removes the account, its downloads and its local progress. */
     suspend fun logout(account: AccountEntity) {
         bookDao.downloadedPaths(account.id).forEach { File(it).delete() }
+        accountDao.audioDownloadDirectories(account.id).forEach { File(it).deleteRecursively() }
         accountDao.deleteAccountAndData(account.id)
         invalidate(account.id)
         _expired.update { it - account.id }

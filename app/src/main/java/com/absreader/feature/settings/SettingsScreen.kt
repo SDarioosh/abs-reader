@@ -73,6 +73,9 @@ class SettingsViewModel @Inject constructor(
     private val trackerSync: com.absreader.trackers.TrackerSyncScheduler,
     private val downloads: com.absreader.download.Downloads,
     private val progress: com.absreader.sync.ProgressRepository,
+    private val audioDownloads: com.absreader.download.AudioDownloads,
+    private val listening: com.absreader.audio.ListeningRepository,
+    private val player: com.absreader.audio.AudioPlayerController,
     val updater: com.absreader.update.AppUpdater,
     val sleepCover: com.absreader.sleep.SleepCover,
 ) : ViewModel() {
@@ -80,6 +83,16 @@ class SettingsViewModel @Inject constructor(
     fun setAutoCheckUpdates(enabled: Boolean) = viewModelScope.launch { settings.setAutoCheckUpdates(enabled) }
 
     val liveStatus = liveSync.status
+
+    val audioDownloadWifiOnly = settings.audioDownloadWifiOnly.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+    fun setAudioDownloadWifiOnly(enabled: Boolean) = viewModelScope.launch {
+        settings.setAudioDownloadWifiOnly(enabled)
+        // Downloads waiting to start follow the new setting.
+        audioDownloads.applyWifiOnly(enabled)
+    }
+
+    val streamOnMobileData = settings.streamOnMobileData.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+    fun setStreamOnMobileData(enabled: Boolean) = viewModelScope.launch { settings.setStreamOnMobileData(enabled) }
 
     data class TrackerRow(val id: com.absreader.trackers.TrackerId, val available: Boolean, val connected: Boolean, val account: String?)
 
@@ -177,8 +190,14 @@ class SettingsViewModel @Inject constructor(
     suspend fun logout(account: AccountEntity): Boolean {
         // Downloads still running would write files for an account that no longer exists.
         downloads.cancelAll(account.id)
-        // Signing out deletes local progress: push page turns that haven't synced yet first.
-        kotlinx.coroutines.withTimeoutOrNull(5_000) { runCatching { progress.pushDirty() } }
+        audioDownloads.cancelAll(account.id)
+        // Its downloaded audiobooks are about to be deleted.
+        player.stopIfAccount(account.id)
+        // Signing out deletes local progress: push page turns and listening that haven't synced yet first.
+        kotlinx.coroutines.withTimeoutOrNull(5_000) {
+            runCatching { progress.pushDirty() }
+            runCatching { listening.pushDirty() }
+        }
         accounts.logout(account)
         return accounts.awaitActiveAccount() == null
     }
@@ -211,6 +230,8 @@ fun SettingsScreen(
     val liveStatus by viewModel.liveStatus.collectAsStateWithLifecycle()
     val updateState by viewModel.updater.state.collectAsStateWithLifecycle()
     val autoCheckUpdates by viewModel.autoCheckUpdates.collectAsStateWithLifecycle()
+    val audioWifiOnly by viewModel.audioDownloadWifiOnly.collectAsStateWithLifecycle()
+    val streamOnMobileData by viewModel.streamOnMobileData.collectAsStateWithLifecycle()
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val sleepCoverOn by viewModel.sleepCoverOn.collectAsStateWithLifecycle()
     val appContext = androidx.compose.ui.platform.LocalContext.current
@@ -357,6 +378,21 @@ fun SettingsScreen(
                     },
                 )
             }
+            HorizontalDivider()
+
+            SectionHeader("Audiobooks")
+            ListItem(
+                headlineContent = { Text("Download only on Wi-Fi") },
+                supportingContent = { Text("Audiobook downloads wait for Wi-Fi or another unmetered network.") },
+                trailingContent = { Switch(checked = audioWifiOnly, onCheckedChange = { viewModel.setAudioDownloadWifiOnly(it) }) },
+            )
+            ListItem(
+                headlineContent = { Text("Stream on mobile data") },
+                supportingContent = {
+                    Text("Play audiobooks that aren't downloaded over mobile data. On mobile data the listening position is sent every minute instead of every 15 seconds.")
+                },
+                trailingContent = { Switch(checked = streamOnMobileData, onCheckedChange = { viewModel.setStreamOnMobileData(it) }) },
+            )
             HorizontalDivider()
 
             SectionHeader("Reading trackers")

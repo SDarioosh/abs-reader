@@ -4,6 +4,7 @@ import com.absreader.data.AccountRepository
 import com.absreader.data.db.AccountDao
 import com.absreader.data.db.ListeningDao
 import com.absreader.data.db.ListeningEntity
+import com.absreader.data.db.ListeningWithBook
 import com.absreader.sync.ClockOffsets
 import com.absreader.sync.ProgressSyncScheduler
 import com.absreader.sync.ServerClock
@@ -12,6 +13,7 @@ import com.absreader.sync.abs.AbsListeningUpdate
 import com.absreader.sync.abs.AbsMediaProgress
 import com.absreader.trackers.TrackerSyncScheduler
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
@@ -92,20 +94,41 @@ class ListeningRepository @Inject constructor(
     suspend fun applyRemote(accountId: String, remote: AbsMediaProgress): Boolean = mutex.withLock {
         val local = dao.get(accountId, remote.libraryItemId)
         if (!ListeningMerge.takeRemote(local, remote)) return@withLock false
-        dao.upsert(
-            ListeningEntity(
-                accountId = accountId,
-                itemId = remote.libraryItemId,
-                currentTime = remote.currentTime,
-                duration = remote.duration.takeIf { it > 0 } ?: local?.duration ?: 0.0,
-                isFinished = ListeningMerge.finished(remote),
-                localUpdatedAt = remote.lastUpdate,
-                remoteUpdatedAt = remote.lastUpdate,
-                dirty = false,
-            )
-        )
+        dao.upsert(remoteEntity(accountId, remote, local))
         true
     }
+
+    /**
+     * Merges the user's whole progress list (or a socket batch), so audiobooks listened to on other
+     * devices show under "Continue listening". Returns the item ids whose position changed here.
+     */
+    suspend fun applyRemoteAll(accountId: String, remotes: List<AbsMediaProgress>): List<String> {
+        if (remotes.isEmpty()) return emptyList()
+        return mutex.withLock {
+            val locals = dao.getAll(accountId).associateBy { it.itemId }
+            remotes.filter { remote ->
+                val local = locals[remote.libraryItemId]
+                if (!ListeningMerge.takeRemote(local, remote)) return@filter false
+                dao.upsert(remoteEntity(accountId, remote, local))
+                true
+            }.map { it.libraryItemId }
+        }
+    }
+
+    private fun remoteEntity(accountId: String, remote: AbsMediaProgress, local: ListeningEntity?) = ListeningEntity(
+        accountId = accountId,
+        itemId = remote.libraryItemId,
+        currentTime = remote.currentTime,
+        duration = remote.duration.takeIf { it > 0 } ?: local?.duration ?: 0.0,
+        isFinished = ListeningMerge.finished(remote),
+        localUpdatedAt = remote.lastUpdate,
+        remoteUpdatedAt = remote.lastUpdate,
+        dirty = false,
+    )
+
+    /** Audiobooks started and not finished, newest first (see [ContinueListening]). */
+    fun observeContinueListening(accountId: String, limit: Int = ContinueListening.LIMIT): Flow<List<ListeningWithBook>> =
+        dao.observeInProgress(accountId).map { ContinueListening.order(it, limit) }
 
     /** Sends every position saved without a session. Throws [AbsException.Network] (after trying all) when offline. */
     suspend fun pushDirty() {

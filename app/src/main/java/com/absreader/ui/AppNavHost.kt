@@ -30,6 +30,7 @@ import com.absreader.feature.downloads.DownloadsScreen
 import com.absreader.feature.library.FilteredBooksScreen
 import com.absreader.feature.library.LibraryScreen
 import com.absreader.feature.login.LoginScreen
+import com.absreader.feature.player.NowPlayingBar
 import com.absreader.feature.player.PlayerScreen
 import com.absreader.feature.settings.SettingsScreen
 import com.absreader.feature.stats.StatsScreen
@@ -71,6 +72,7 @@ fun AppNavHost(startSignedIn: Boolean, nav: NavHostController = rememberNavContr
                 addAccount = { nav.navigate(LoginRoute()) },
                 signInAgain = { nav.navigate(LoginRoute(it)) },
                 openShelf = { nav.navigate(ShelfRoute(it)) },
+                openPlayer = { nav.navigate(PlayerRoute(it)) { launchSingleTop = true } },
                 onSignedOut = {
                     nav.navigate(LoginRoute()) { popUpTo(HomeRoute) { inclusive = true } }
                 },
@@ -124,12 +126,15 @@ private fun HomeScreen(
     addAccount: () -> Unit,
     signInAgain: (accountId: String) -> Unit,
     openShelf: (Int) -> Unit,
+    openPlayer: (String) -> Unit,
     onSignedOut: () -> Unit,
 ) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     Scaffold(
         bottomBar = {
             Column {
+                // The audiobook that's loaded, on every tab; a tap opens the player.
+                NowPlayingBar(onOpen = openPlayer)
                 // Above the tabs, so it shows on every tab until the account signs in again.
                 SignInExpiredBanner(onSignInAgain = signInAgain)
                 NavigationBar {
@@ -147,8 +152,8 @@ private fun HomeScreen(
     ) { padding ->
         val modifier = Modifier.padding(bottom = padding.calculateBottomPadding())
         when (Tab.entries[tab]) {
-            Tab.Library -> LibraryScreen(openBook, openFiltered, readBook, modifier, onSignInAgain = signInAgain)
-            Tab.Downloads -> DownloadsScreen(openBook, readBook, modifier)
+            Tab.Library -> LibraryScreen(openBook, openFiltered, readBook, modifier, onSignInAgain = signInAgain, openPlayer = openPlayer)
+            Tab.Downloads -> DownloadsScreen(openBook, readBook, modifier, openPlayer = openPlayer)
             Tab.Stats -> StatsScreen(openBook, openShelf, modifier)
             Tab.Settings -> SettingsScreen(addAccount, onSignedOut, modifier, signInAgain = signInAgain)
         }

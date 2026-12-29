@@ -4,6 +4,8 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- Audiobook downloads run as a foreground service so long books aren't stopped halfway. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- Keeps the CPU and Wi-Fi awake while an audiobook streams with the screen off. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Installing app updates downloaded from GitHub releases; the user grants it in system settings. -->
@@ -89,6 +91,13 @@
                 <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
         </service>
+
+        <!-- WorkManager's foreground service, used by audiobook downloads (Android 14 needs the type). -->
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            xmlns:tools="http://schemas.android.com/tools"
+            tools:node="merge" />
 
         <!-- WorkManager is initialized on demand with the Hilt worker factory. -->
         <provider

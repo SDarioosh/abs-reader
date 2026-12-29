@@ -122,6 +122,7 @@ class LibraryViewModel @Inject constructor(
     private val settings: SettingsRepository,
     private val bookRepo: BookRepository,
     private val progress: ProgressRepository,
+    private val listening: com.absreader.audio.ListeningRepository,
 ) : ViewModel() {
     private val _state = MutableStateFlow(LibraryUiState())
     val state: StateFlow<LibraryUiState> = _state.asStateFlow()
@@ -148,6 +149,25 @@ class LibraryViewModel @Inject constructor(
     val continueReading: StateFlow<List<UiBook>> = account.flatMapLatest { a ->
         if (a == null) flowOf(emptyList()) else bookRepo.observeContinueReading(a.id).map { list ->
             list.map { it.toUiBook(accounts.client(a)) }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** Audiobooks in progress, newest first; listening is kept apart from reading. */
+    val continueListening: StateFlow<List<UiBook>> = account.flatMapLatest { a ->
+        if (a == null) flowOf(emptyList()) else listening.observeContinueListening(a.id).map { list ->
+            val client = accounts.client(a)
+            list.map { row ->
+                UiBook(
+                    itemId = row.itemId,
+                    title = row.title,
+                    author = row.author,
+                    coverUrl = client.coverUrl(row.itemId),
+                    format = row.ebookFormat,
+                    supported = BookFormat.from(row.ebookFormat) != null,
+                    audio = true,
+                    progress = row.progress,
+                )
+            }
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -207,13 +227,20 @@ class LibraryViewModel @Inject constructor(
     }
 
     private suspend fun syncProgress(a: AccountEntity, c: AbsClient) {
-        runCatching { progress.pullAll(a.id, c) }
+        val all = runCatching { progress.pullAll(a.id, c) }.getOrDefault(emptyList())
+        runCatching { listening.applyRemoteAll(a.id, all) }
         // Make sure books in progress elsewhere show up under "Continue reading".
         progress.observeAll(a.id).first()
             .filter { !it.isFinished && !it.hidden && it.progress > 0 && bookRepo.get(a.id, it.itemId) == null }
             .sortedByDescending { it.remoteUpdatedAt }
             .take(20)
             .forEach { p -> runCatching { bookRepo.cache(a.id, c.item(p.itemId)) } }
+        // And audiobooks under "Continue listening" (which needs the title from the books table).
+        all.filter { com.absreader.audio.ListeningMerge.hasListening(it) && !it.isFinished && it.currentTime > 0 }
+            .sortedByDescending { it.lastUpdate }
+            .take(com.absreader.audio.ContinueListening.LIMIT)
+            .filter { bookRepo.get(a.id, it.libraryItemId) == null }
+            .forEach { p -> runCatching { bookRepo.cache(a.id, c.item(p.libraryItemId)) } }
     }
 
     fun hideFromContinueReading(itemId: String) {

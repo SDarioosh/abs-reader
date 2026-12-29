@@ -132,7 +132,38 @@ class MigrationTest {
         }
     }
 
+    @Test fun `v7 to v8 keeps listening positions and adds audiobook downloads`() {
+        helper.createDatabase(DB8, 7).use { db ->
+            db.execSQL(
+                """INSERT INTO listening (accountId, itemId, currentTime, duration, isFinished, localUpdatedAt, remoteUpdatedAt, dirty)
+                   VALUES ('a', 'i', 61.5, 3600, 0, 1, 2, 1)"""
+            )
+        }
+        helper.runMigrationsAndValidate(DB8, 8, true).use { db ->
+            db.query("SELECT currentTime, dirty FROM listening WHERE itemId = 'i'").use { c ->
+                c.moveToFirst()
+                assertEquals(61.5, c.getDouble(0), 0.0)
+                assertEquals(1, c.getInt(1))
+            }
+            db.execSQL(
+                """INSERT INTO audio_downloads (accountId, itemId, title, author, duration, chaptersJson, directory, totalBytes, createdAt, completedAt)
+                   VALUES ('a', 'i', 'Dune', NULL, 3600, '[]', '/data/x', 1000, 1, NULL)"""
+            )
+            db.execSQL(
+                """INSERT INTO audio_files (accountId, itemId, ino, position, startOffset, duration, mimeType, size, fileName, done)
+                   VALUES ('a', 'i', '123', 0, 0, 3600, 'audio/mpeg', 1000, '001.mp3', 0)"""
+            )
+            db.query("SELECT d.title, f.fileName, d.completedAt FROM audio_downloads d JOIN audio_files f ON f.itemId = d.itemId").use { c ->
+                c.moveToFirst()
+                assertEquals("Dune", c.getString(0))
+                assertEquals("001.mp3", c.getString(1))
+                assertTrue(c.isNull(2))
+            }
+        }
+    }
+
     private companion object {
+        const val DB8 = "migration-test-8"
         const val DB7 = "migration-test-7"
         const val DB6 = "migration-test-6"
         const val DB5 = "migration-test-5"
