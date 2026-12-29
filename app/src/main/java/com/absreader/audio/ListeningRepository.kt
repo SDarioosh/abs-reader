@@ -34,6 +34,30 @@ internal object ListeningMerge {
 
     const val FINISH_WINDOW_SECONDS = 60.0
 
+    /** Whether [remote]'s listening position is at the end of the audiobook (within [FINISH_WINDOW_SECONDS]). */
+    fun listenedToEnd(remote: AbsMediaProgress): Boolean =
+        remote.episodeId == null && remote.duration > 0 && remote.currentTime >= remote.duration - FINISH_WINDOW_SECONDS
+
+    /**
+     * Whether a playback session starting at [sessionTime] may have been restarted from 0 because
+     * the item is finished on the server, so the record is worth reading ([resumeAt]).
+     */
+    fun mayHaveRestarted(sessionTime: Double, local: ListeningEntity?): Boolean =
+        sessionTime <= 0.0 && !hasUnsentPosition(local)
+
+    /**
+     * Where to start playing: a position saved here and not yet sent (listened offline) is newer
+     * than the server's. The server starts a finished item from 0; when that finish is the ebook's
+     * (the listening position in [remote], the server's record, isn't at the end), start there.
+     */
+    fun resumeAt(sessionTime: Double, remote: AbsMediaProgress?, local: ListeningEntity?): Double {
+        if (hasUnsentPosition(local)) return local!!.currentTime
+        if (sessionTime > 0.0 || remote == null) return sessionTime
+        return if (remote.isFinished && hasListening(remote) && !finished(remote)) remote.currentTime else sessionTime
+    }
+
+    private fun hasUnsentPosition(local: ListeningEntity?): Boolean = local != null && local.dirty && !local.isFinished
+
     /** Whether the server's copy should replace [local]: it's newer than what we last saw and than our unsent change. */
     fun takeRemote(local: ListeningEntity?, remote: AbsMediaProgress): Boolean {
         if (!hasListening(remote)) return false
