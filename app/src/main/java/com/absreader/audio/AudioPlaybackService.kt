@@ -60,7 +60,8 @@ import kotlin.math.abs
  * through the controller, which opens the server session, plays the download when there is one and
  * keeps every sync as it is on the phone. Who may browse is decided by [CarControllerPolicy].
  */
-@OptIn(UnstableApi::class, ExperimentalCoroutinesApi::class)
+@OptIn(UnstableApi::class)
+@kotlin.OptIn(ExperimentalCoroutinesApi::class)
 @AndroidEntryPoint
 class AudioPlaybackService : MediaLibraryService() {
     @Inject lateinit var audio: AudioPlayerController
@@ -285,15 +286,15 @@ class AudioPlaybackService : MediaLibraryService() {
             controller: MediaSession.ControllerInfo,
         ): ListenableFuture<MediaSession.ConnectionResult> {
             val result = when (access(controller)) {
-                CarAccess.Full -> MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                CarAccess.Full -> MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
                     .setAvailableSessionCommands(withButtons(MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS))
                     .setAvailablePlayerCommands(MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS)
                     .build()
-                CarAccess.Control -> MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                CarAccess.Control -> MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
                     .setAvailableSessionCommands(withButtons(MediaSession.ConnectionResult.DEFAULT_UNTRUSTED_SESSION_COMMANDS))
                     .setAvailablePlayerCommands(MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS)
                     .build()
-                CarAccess.ReadOnly -> MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                CarAccess.ReadOnly -> MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
                     .setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_UNTRUSTED_SESSION_COMMANDS)
                     .setAvailablePlayerCommands(MediaSession.ConnectionResult.DEFAULT_UNTRUSTED_PLAYER_COMMANDS)
                     .build()
