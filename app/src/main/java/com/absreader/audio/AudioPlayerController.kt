@@ -3,8 +3,13 @@ package com.absreader.audio
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -42,6 +47,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -53,6 +59,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -66,9 +74,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.time.ZonedDateTime
 import java.util.UUID
-import kotlin.math.abs
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.abs
 
 /** What the player screen and the notification show. Positions are seconds over the whole book. */
 data class AudioState(
@@ -108,6 +116,7 @@ data class AudioState(
  * All player calls happen on the main thread.
  */
 @OptIn(UnstableApi::class)
+@kotlin.OptIn(ExperimentalCoroutinesApi::class)
 @Singleton
 class AudioPlayerController @Inject constructor(
     @ApplicationContext private val app: Context,
@@ -135,7 +144,19 @@ class AudioPlayerController @Inject constructor(
     private var endedTimerAt = 0L
 
     /** When the user last turned off an automatic sleep timer (epoch ms), so it stays off for the night. */
-    private var autoSleepDismissedAt: Long? = null
+    private var autoSleepDismissedAt: Long? = prefs.getLong(KEY_SLEEP_DISMISSED, 0L).takeIf { it > 0 }
+        set(value) {
+            field = value
+            // Android may close the app during the night.
+            prefs.edit().putLong(KEY_SLEEP_DISMISSED, value ?: 0L).apply()
+        }
+
+    /** The running timer was picked in place of an automatic one, so turning it off also counts for the night. */
+    private var replacedAutoSleep = false
+
+    /** Whether streaming on metered networks is allowed (Settings). */
+    private val streamOnMobileData: StateFlow<Boolean> =
+        settings.streamOnMobileData.stateIn(main, SharingStarted.Eagerly, true)
 
     /** Wall clock of the last tick, to hold a minutes timer while paused. */
     private var lastTickAt = 0L
@@ -150,7 +171,10 @@ class AudioPlayerController @Inject constructor(
      */
     private var host: MediaSession? = null
     private var bookPlayer: Player? = null
-    private val idle by lazy { IdlePlayer() }
+    private val idle by lazy { IdlePlayer { play -> openPaused = !play } }
+
+    /** Pause was pressed while a book was being opened: it opens paused. */
+    private var openPaused = false
 
     /** The player the media session should hold now. Main thread. */
     fun sessionPlayer(): Player = bookPlayer ?: idle
@@ -167,6 +191,19 @@ class AudioPlayerController @Inject constructor(
 
     /** True while a book is being opened (before its player exists). */
     val opening: Boolean get() = openJob?.isActive == true
+
+    /** True once a book has its player, playing or paused. */
+    val hasBook: Boolean get() = loaded != null
+
+    /** Waits for a book that is being opened. Returns whether one is in the player then. */
+    suspend fun awaitOpened(): Boolean {
+        openJob?.join()
+        return loaded != null
+    }
+
+    /** True when the loaded book can't go on now because it would stream on mobile data. */
+    val streamingBlocked: Boolean
+        get() = loaded?.let { !it.local && !NetworkPolicy.mayStream(NetworkPolicy.isMetered(app), streamOnMobileData.value) } == true
 
     /** A line for car screens while no book is loaded, e.g. a voice search that found nothing. */
     fun showIdleMessage(message: String) {
@@ -202,6 +239,14 @@ class AudioPlayerController @Inject constructor(
         var sessionOpen = serverSession != null
         /** When the listener paused (elapsed realtime), for the rewind on resume; null while playing. */
         var pausedAt: Long? = null
+        /**
+         * When playback stopped here (elapsed realtime), by a pause or an error; null while playing
+         * and once the listener has picked a place to go on from. Someone may have listened on
+         * another device since.
+         */
+        var stoppedAt: Long? = null
+        /** The position last saved, so closing the book doesn't save it again over a newer one. */
+        var savedPosition: Double? = null
         /** When this device last moved or saved the position (elapsed realtime), so its own echo from the server isn't taken as news. */
         var lastLocalChangeAt = 0L
         /**
@@ -215,6 +260,8 @@ class AudioPlayerController @Inject constructor(
     /** The last release's close and save, which the next load waits for. */
     private var releaseJob: Job? = null
     private var openJob: Job? = null
+    /** Asking the server for a newer position before playing on after a pause. */
+    private var resumeJob: Job? = null
     private var ticker: Job? = null
     private val syncMutex = Mutex()
 
@@ -227,6 +274,14 @@ class AudioPlayerController @Inject constructor(
                 .drop(1)
                 .collect { com.absreader.widget.AudiobookWidget.refreshSoon(app, background) }
         }
+        // With nothing loaded the widget shows the book last listened to, on any device, of this account.
+        main.launch {
+            accounts.activeAccount.map { it?.id }.distinctUntilChanged().flatMapLatest { id ->
+                if (id == null) flowOf(null)
+                else listening.observeContinueListening(id, limit = 1).map { rows -> rows.firstOrNull()?.let { Triple(id, it.itemId, (it.progress * 100).toInt()) } }
+            }.distinctUntilChanged().drop(1).collect { refreshWidget() }
+        }
+        main.launch { streamOnMobileData.collect { checkStreaming(NetworkPolicy.isMetered(app)) } }
         // A sleep timer started before the setting was turned off stops listening for shakes.
         main.launch { listeningSettings.collect { updateShakeSensor() } }
     }
@@ -243,9 +298,7 @@ class AudioPlayerController @Inject constructor(
         val current = loaded
         if (current != null && current.itemId == itemId && _state.value.error == null) {
             if (_state.value.finished) seekTo(0.0)
-            if (current.player.playbackState == Player.STATE_IDLE) current.player.prepare()
-            ensureService()
-            current.player.play()
+            resume(current)
             return
         }
         open(itemId, playWhenReady = true)
@@ -262,8 +315,11 @@ class AudioPlayerController @Inject constructor(
     private suspend fun load(itemId: String, playWhenReady: Boolean) {
         // One thing speaks at a time: read-aloud stops when an audiobook starts.
         if (tts.state.value.active) tts.stop()
+        openPaused = false
+        // Before the last book's player goes: the session keeps something that's about to play, so
+        // the notification and the foreground service stay from one book to the next.
+        if (playWhenReady) idle.showOpening() else idle.showError(null)
         release(closeOnServer = true)
-        idle.showError(null)
         _state.value = AudioState(active = true, loading = true, itemId = itemId, speed = _state.value.speed, sleepTimer = carriedSleepTimer())
         // Let the last book's position reach the server (and the local copy) before asking where
         // to start: reopening it right after Stop or an error would otherwise start up to a sync early.
@@ -271,6 +327,12 @@ class AudioPlayerController @Inject constructor(
         val (account, client) = accounts.activeClient() ?: return fail(itemId, "Sign in to listen.")
         val okHttp = accounts.okHttp(account).newBuilder().addInterceptor(AbsBearerInterceptor(client)).build()
         val download = downloads.playable(account.id, itemId)
+        // A position saved here and not sent yet may be older than one saved on another device.
+        val settled = background.async {
+            if (listening.get(account.id, itemId)?.dirty == true) {
+                withTimeoutOrNull(LOCAL_SESSION_TIMEOUT_MS) { runCatching { listening.refresh(account.id, client, itemId) } }
+            }
+        }
         val cover = background.async {
             download?.cover?.let { file -> runCatching { file.readBytes() }.getOrNull() }
                 ?: runCatching { fetchCover(okHttp, client.coverUrl(itemId)) }.getOrNull()
@@ -289,7 +351,7 @@ class AudioPlayerController @Inject constructor(
             }
         } else {
             if (!NetworkPolicy.mayStream(NetworkPolicy.isMetered(app), settings.streamOnMobileData.first())) {
-                return fail(itemId, "Streaming on mobile data is off in Settings. Connect to Wi-Fi, or download the audiobook first.")
+                return fail(itemId, MOBILE_DATA_OFF)
             }
             val session = try {
                 client.startPlayback(itemId, playRequest(forceDirectPlay = false))
@@ -304,6 +366,7 @@ class AudioPlayerController @Inject constructor(
         // (another book opened, Stop, an error), or it stays open there, transcoding for no one.
         var handedOver = false
         try {
+            settled.await()
             handedOver = startPlayer(itemId, account, client, okHttp, cover, serverSession, download, playWhenReady)
         } finally {
             if (!handedOver && serverSession != null) background.launch { runCatching { client.closeSession(serverSession.id, null) } }
@@ -345,7 +408,7 @@ class AudioPlayerController @Inject constructor(
                     MimeTypes.APPLICATION_M3U8.takeIf { track.mimeType?.contains("mpegurl", ignoreCase = true) == true }
             }
         }
-        // A position saved here and not yet sent (listened offline) is newer than the server's.
+        // A position saved here and still not sent (listened offline) is newer than the server's.
         val saved = listening.get(account.id, itemId)
         // The server restarts a finished item from 0, but its one finished flag may be the ebook's:
         // then ask for the record, whose listening position still counts.
@@ -382,13 +445,19 @@ class AudioPlayerController @Inject constructor(
         player.setMediaItems(items, index, offsetMs)
         player.setPlaybackSpeed(_state.value.speed)
         player.prepare()
-        player.playWhenReady = playWhenReady
+        val playNow = playWhenReady && !openPaused
+        player.playWhenReady = playNow
 
         val current = Loaded(account, client, itemId, serverSession, timeline, player, local = download != null)
         loaded = current
         current.lastLocalChangeAt = SystemClock.elapsedRealtime()
+        // Closed without having played, there's nothing new to save.
+        current.savedPosition = start
+        if (!playNow) current.stoppedAt = current.lastLocalChangeAt
         player.addListener(listenerFor(current))
         showOnSession(SkipPlayer(player, this))
+        idle.showError(null)
+        if (!current.local) watchNetwork()
         _state.update {
             it.copy(
                 loading = false,
@@ -406,7 +475,7 @@ class AudioPlayerController @Inject constructor(
         // Started from a widget with the app in the background, Android may refuse; playback goes on
         // (the widget shows it and can pause it), and the next play from the app starts the service.
         ensureService()
-        if (playWhenReady) onPlaybackStarted(current)
+        if (playNow) onPlaybackStarted(current)
         lastTickAt = System.currentTimeMillis()
         ticker = main.launch {
             while (isActive) {
@@ -445,30 +514,118 @@ class AudioPlayerController @Inject constructor(
     }
 
     fun togglePlay() {
-        val player = loaded?.player ?: return
-        if (player.isPlaying || player.playWhenReady && player.playbackState == Player.STATE_BUFFERING) {
-            player.pause()
+        val current = loaded ?: return
+        val player = current.player
+        if (resumeJob?.isActive == true || player.isPlaying || player.playWhenReady && player.playbackState == Player.STATE_BUFFERING) {
+            pause()
         } else {
             if (player.playbackState == Player.STATE_ENDED) seekTo(0.0)
-            // After a playback error the player is idle until prepared again: pressing play retries.
-            if (player.playbackState == Player.STATE_IDLE) player.prepare()
-            _state.update { it.copy(error = null) }
-            ensureService()
-            player.play()
+            resume(current)
         }
     }
 
-    fun pause() = loaded?.player?.pause()
+    fun pause() {
+        resumeJob?.cancel()
+        loaded?.player?.pause()
+    }
+
+    /**
+     * Plays the loaded book on. After more than a short stop the server is asked first, briefly,
+     * whether someone listened further on another device: the live connection that would have said
+     * so is closed while the app is in the background.
+     */
+    private fun resume(current: Loaded) {
+        if (streamingBlocked) return blockStreaming(current)
+        if (resumeJob?.isActive == true) return
+        val stoppedAt = current.stoppedAt
+        if (stoppedAt == null || SystemClock.elapsedRealtime() - stoppedAt < RECHECK_AFTER_MS) return playOn(current)
+        _state.update { it.copy(buffering = true, error = null) }
+        resumeJob = main.launch {
+            try {
+                val moved = withTimeoutOrNull(RECHECK_TIMEOUT_MS) {
+                    try {
+                        listening.refresh(current.account.id, current.client, current.itemId)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Offline: this device's position is the best there is.
+                        null
+                    }
+                }
+                if (loaded !== current) return@launch
+                moved?.let { onRemoteChange(RemoteListeningChange(current.account.id, current.itemId, it.currentTime, it.isFinished)) }
+                playOn(current)
+            } finally {
+                if (loaded === current) _state.update { it.copy(buffering = current.player.playbackState == Player.STATE_BUFFERING) }
+            }
+        }
+    }
+
+    private fun playOn(current: Loaded) {
+        // After a playback error the player is idle until prepared again: pressing play retries.
+        if (current.player.playbackState == Player.STATE_IDLE) current.player.prepare()
+        _state.update { it.copy(error = null) }
+        ensureService()
+        current.player.play()
+    }
+
+    /** Play from the notification, a headset or the car. */
+    private fun resumeLoaded() {
+        loaded?.let(::resume)
+    }
+
+    /** Stops a stream that would use mobile data against the setting. */
+    private fun blockStreaming(current: Loaded) {
+        resumeJob?.cancel()
+        current.player.pause()
+        _state.update { it.copy(playing = false, buffering = false, error = MOBILE_DATA_OFF) }
+    }
+
+    /** The network or the setting changed while a book may be streaming. */
+    private fun checkStreaming(metered: Boolean) {
+        val current = loaded ?: return
+        if (current.local || !current.player.playWhenReady) return
+        if (!NetworkPolicy.mayStream(metered, streamOnMobileData.value)) blockStreaming(current)
+    }
+
+    private val connectivity by lazy { app.getSystemService(ConnectivityManager::class.java) }
+    private var watchingNetwork = false
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) =
+            checkStreaming(metered = !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
+    }
+
+    /** Follows the network while a book streams, e.g. leaving Wi-Fi for mobile data. */
+    private fun watchNetwork() {
+        if (watchingNetwork) return
+        watchingNetwork = runCatching { connectivity?.registerDefaultNetworkCallback(networkCallback, Handler(Looper.getMainLooper())) }.getOrNull() != null
+    }
+
+    private fun unwatchNetwork() {
+        if (!watchingNetwork) return
+        watchingNetwork = false
+        runCatching { connectivity?.unregisterNetworkCallback(networkCallback) }
+    }
 
     /** Seeks to [seconds] into the book. */
     fun seekTo(seconds: Double) {
         val current = loaded ?: return
         current.lastLocalChangeAt = SystemClock.elapsedRealtime()
         current.remoteFinished = false
+        // Going somewhere on purpose: play from there, neither rewound nor moved by another device.
+        current.pausedAt = null
+        current.stoppedAt = null
         val (index, offsetMs) = current.timeline.locate(seconds)
         current.player.seekTo(index, offsetMs)
         val target = current.timeline.positionOf(index, offsetMs)
-        _state.update { it.copy(position = target, chapterIndex = current.timeline.chapterIndexAt(target), finished = false) }
+        _state.update {
+            it.copy(
+                position = target,
+                chapterIndex = current.timeline.chapterIndexAt(target),
+                finished = false,
+                sleepTimer = it.sleepTimer.afterSeek(target, current.timeline),
+            )
+        }
     }
 
     fun jump(deltaSeconds: Double) = seekTo(position() + deltaSeconds)
@@ -509,7 +666,11 @@ class AudioPlayerController @Inject constructor(
             else -> AudioSleepTimer.Off
         }
         // Turning off the automatic timer keeps it off for the rest of the night.
-        if (timer == AudioSleepTimer.Off && old is AudioSleepTimer.At && old.auto) autoSleepDismissedAt = now
+        val auto = old is AudioSleepTimer.At && old.auto || old != AudioSleepTimer.Off && replacedAutoSleep
+        replacedAutoSleep = auto && timer != AudioSleepTimer.Off
+        if (auto && timer == AudioSleepTimer.Off) autoSleepDismissedAt = now
+        // The time before it was set isn't time to hold it for.
+        lastTickAt = now
         endedTimer = AudioSleepTimer.Off
         fading = false
         current?.player?.volume = 1f
@@ -551,13 +712,14 @@ class AudioPlayerController @Inject constructor(
             }
             else -> return
         }
-        val resume = timer == AudioSleepTimer.Off
+        val playOn = timer == AudioSleepTimer.Off
         endedTimer = AudioSleepTimer.Off
         fading = false
         current.player.volume = 1f
         _state.update { it.copy(sleepTimer = restarted) }
         shake.buzz()
-        if (resume) current.player.play()
+        lastTickAt = now
+        if (playOn) resume(current)
         updateShakeSensor(now)
     }
 
@@ -579,6 +741,13 @@ class AudioPlayerController @Inject constructor(
         val nowElapsed = SystemClock.elapsedRealtime()
         val pausedAt = current.pausedAt
         current.pausedAt = null
+        current.stoppedAt = null
+        // Playing again: a shake no longer brings back the timer that paused it.
+        endedTimer = AudioSleepTimer.Off
+        // A minutes timer holds while paused. Ticks see to that, but not while the phone sleeps.
+        val resumedAt = System.currentTimeMillis()
+        if (lastTickAt > 0) _state.update { it.copy(sleepTimer = it.sleepTimer.heldFor(resumedAt - lastTickAt)) }
+        lastTickAt = resumedAt
         // Listening here again: this device's position counts from now on.
         current.remoteFinished = false
         listening.setPlaying(current.account.id, current.itemId)
@@ -594,7 +763,7 @@ class AudioPlayerController @Inject constructor(
         val timerActive = _state.value.sleepTimer != AudioSleepTimer.Off
         if (AutoSleep.shouldStart(s.autoSleep, window, ZonedDateTime.now(), timerActive, autoSleepDismissedAt)) {
             val length = s.autoSleepMinutes.coerceAtLeast(1) * 60_000L
-            endedTimer = AudioSleepTimer.Off
+            replacedAutoSleep = false
             _state.update { it.copy(sleepTimer = AudioSleepTimer.At(now + length, lengthMs = length, auto = true)) }
         }
         updateShakeSensor(now)
@@ -603,6 +772,7 @@ class AudioPlayerController @Inject constructor(
     /** Playback paused by the listener (or the sleep timer), not a stall while buffering. */
     private fun onPlaybackPaused(current: Loaded) {
         current.pausedAt = SystemClock.elapsedRealtime()
+        current.stoppedAt = current.pausedAt
         listening.setPlaying(current.account.id, null)
     }
 
@@ -621,10 +791,13 @@ class AudioPlayerController @Inject constructor(
         when (RemotePickup.decide(change.finished, since, abs(change.currentTime - position()))) {
             RemotePickup.Action.None -> Unit
             RemotePickup.Action.KeepRemote -> current.remoteFinished = true
+            // As any seek, this isn't resuming after a pause here: no rewind.
             RemotePickup.Action.Seek -> {
                 seekTo(change.currentTime)
-                // Picking up from another device isn't resuming after a pause here.
-                current.pausedAt = null
+                // Nor is it a place picked here: ask again before playing on much later, and don't
+                // save it as this device's own when the book is closed.
+                current.stoppedAt = SystemClock.elapsedRealtime()
+                current.savedPosition = change.currentTime
             }
         }
     }
@@ -677,7 +850,7 @@ class AudioPlayerController @Inject constructor(
         val stored = _state.value.sleepTimer
         // A minutes timer counts listening time: it holds while paused.
         val timer: AudioSleepTimer = if (stored is AudioSleepTimer.At && !current.player.isPlaying && sinceLastTick > 0) {
-            val held = stored.copy(endsAtMs = stored.endsAtMs + sinceLastTick)
+            val held = stored.heldFor(sinceLastTick)
             _state.update { it.copy(sleepTimer = held) }
             held
         } else {
@@ -734,6 +907,7 @@ class AudioPlayerController @Inject constructor(
             if (isPlaying) {
                 // Also after an error or the end, when play-when-ready was on all along.
                 listening.setPlaying(current.account.id, current.itemId)
+                current.stoppedAt = null
                 current.playingSince = now
                 current.lastSyncAt = now
                 _state.update { it.copy(error = null) }
@@ -760,6 +934,7 @@ class AudioPlayerController @Inject constructor(
         override fun onPlayerError(error: PlaybackException) {
             if (loaded !== current) return
             listening.setPlaying(current.account.id, null)
+            current.stoppedAt = SystemClock.elapsedRealtime()
             _state.update { it.copy(playing = false, error = playbackError(error)) }
             main.launch { sync(current, finished = false) }
         }
@@ -798,6 +973,7 @@ class AudioPlayerController @Inject constructor(
             }
         }
         listening.save(current.account.id, current.itemId, pos, duration, finished, onServer)
+        current.savedPosition = pos
     }
 
     /** Releases the player. With [closeOnServer], the session is closed with the final position. */
@@ -805,12 +981,15 @@ class AudioPlayerController @Inject constructor(
         val current = loaded ?: return
         val pos = positionOf(current)
         loaded = null
+        resumeJob?.cancel()
+        unwatchNetwork()
         ticker?.cancel()
         ticker = null
         fading = false
         shake.stop()
         listening.setPlaying(current.account.id, null)
         val finished = current.player.playbackState == Player.STATE_ENDED
+        val wasPlaying = current.playingSince != null
         val playingMs = current.playingSince?.let { SystemClock.elapsedRealtime() - it } ?: 0L
         // The session lets go of the player before it's released.
         showOnSession(null)
@@ -821,18 +1000,26 @@ class AudioPlayerController @Inject constructor(
         releaseJob = background.launch {
             syncMutex.withLock {
                 if (keepRemote) closeKeepingRemote(current, closeOnServer)
-                else closeAndSave(current, closeOnServer, pos, finished, current.unsyncedListenedMs + playingMs)
+                else closeAndSave(current, closeOnServer, pos, finished, current.unsyncedListenedMs + playingMs, wasPlaying)
             }
         }
     }
 
-    /** Closes the session without a position, so the finish another device saved stays (see [Loaded.remoteFinished]). */
+    /** Closes the session without a position, so what another device saved stays (see [Loaded.remoteFinished]). */
     private suspend fun closeKeepingRemote(current: Loaded, closeOnServer: Boolean) {
         val session = current.serverSession
         if (closeOnServer && session != null && current.sessionOpen) runCatching { current.client.closeSession(session.id, null) }
     }
 
-    private suspend fun closeAndSave(current: Loaded, closeOnServer: Boolean, pos: Double, finished: Boolean, listenedMs: Long) {
+    private suspend fun closeAndSave(current: Loaded, closeOnServer: Boolean, pos: Double, finished: Boolean, listenedMs: Long, wasPlaying: Boolean) {
+        val end = if (finished) current.timeline.duration else pos
+        // Paused, and saved then: saving again could only undo what was listened to elsewhere since.
+        // Unless the server missed the last save, which it can have now if nothing newer is there.
+        if (!wasPlaying && current.savedPosition?.let { abs(it - end) < 0.5 } == true) {
+            val nothingToSend = listenedMs < 1_000 ||
+                runCatching { listening.refresh(current.account.id, current.client, current.itemId) }.getOrNull() != null
+            if (nothingToSend) return closeKeepingRemote(current, closeOnServer)
+        }
         var onServer = false
         val session = current.serverSession
         if (closeOnServer && session != null && current.sessionOpen) {
@@ -840,7 +1027,7 @@ class AudioPlayerController @Inject constructor(
                 current.client.closeSession(session.id, AbsSessionSync(pos, listenedMs / 1000.0, current.timeline.duration))
             }.isSuccess && !finished
         }
-        listening.save(current.account.id, current.itemId, if (finished) current.timeline.duration else pos, current.timeline.duration, finished, onServer)
+        listening.save(current.account.id, current.itemId, end, current.timeline.duration, finished, onServer)
     }
 
     private fun buildPlayer(okHttp: OkHttpClient, local: Boolean): ExoPlayer =
@@ -905,6 +1092,11 @@ class AudioPlayerController @Inject constructor(
      * moving between its files, which mean nothing to the listener.
      */
     private class SkipPlayer(player: Player, private val controller: AudioPlayerController) : ForwardingPlayer(player) {
+        // Pressed anywhere, play goes through the same checks.
+        override fun play() = controller.resumeLoaded()
+        override fun pause() = controller.pause()
+        override fun setPlayWhenReady(playWhenReady: Boolean) = if (playWhenReady) play() else pause()
+
         override fun seekToNext() = seekForward()
         override fun seekToPrevious() = seekBack()
         override fun seekToNextMediaItem() = seekForward()
@@ -946,7 +1138,13 @@ class AudioPlayerController @Inject constructor(
         private const val MAX_COVER_BYTES = 2 * 1024 * 1024
         /** How long opening a book waits for the previous one's last save. */
         private const val RELEASE_WAIT_MS = 5_000L
+        /** Stopped for longer than this, playing on first asks the server for a newer position (ms). */
+        private const val RECHECK_AFTER_MS = 60_000L
+        /** How long that may hold up playback (ms). */
+        private const val RECHECK_TIMEOUT_MS = 1_500L
+        private const val MOBILE_DATA_OFF = "Streaming on mobile data is off in Settings. Connect to Wi-Fi, or download the audiobook first."
         private const val KEY_SPEED = "speed"
+        private const val KEY_SLEEP_DISMISSED = "auto_sleep_dismissed_at"
         private const val KEY_DEVICE_ID = "device_id"
 
         /** What ExoPlayer decodes; the server transcodes anything else to HLS. */

@@ -227,8 +227,7 @@ class LibraryViewModel @Inject constructor(
     }
 
     private suspend fun syncProgress(a: AccountEntity, c: AbsClient) {
-        val all = runCatching { progress.pullAll(a.id, c) }.getOrDefault(emptyList())
-        runCatching { listening.applyRemoteAll(a.id, all) }
+        val all = runCatching { listening.syncAll(a.id) { progress.pullAll(a.id, c) } }.getOrDefault(emptyList())
         // Make sure books in progress elsewhere show up under "Continue reading".
         progress.observeAll(a.id).first()
             .filter { !it.isFinished && !it.hidden && it.progress > 0 && bookRepo.get(a.id, it.itemId) == null }

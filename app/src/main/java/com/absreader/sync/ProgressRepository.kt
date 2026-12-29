@@ -91,6 +91,16 @@ class ProgressRepository @Inject constructor(
 
     suspend fun setFinished(accountId: String, itemId: String, finished: Boolean) {
         val existing = dao.get(accountId, itemId)
+        // The server has one finished flag for the ebook and the audiobook, and clearing it sends the
+        // audiobook back to the start. Asked for here, so do the same: otherwise the push would leave
+        // the flag alone for the audiobook's sake, and the book would come back finished.
+        val audio = listening?.get(accountId, itemId)
+        if (!finished && audio?.isFinished == true) {
+            val now = clock.now(ClockOffsets.serverOf(accountId))
+            listening.upsert(
+                audio.copy(currentTime = 0.0, isFinished = false, localUpdatedAt = now, remoteUpdatedAt = now, dirty = false, serverTime = 0.0)
+            )
+        }
         saveLocal(
             accountId, itemId,
             locatorJson = existing?.locatorJson,
@@ -119,7 +129,8 @@ class ProgressRepository @Inject constructor(
 
     /**
      * Marks the book unread: forgets the position here and deletes the server's progress record,
-     * so it's unread on every device. Works offline; the delete is sent with the next push.
+     * so it's unread on every device. The record also holds the audiobook's position, so that goes
+     * too. Works offline; the delete is sent with the next push.
      */
     suspend fun markUnread(
         accountId: String,
@@ -143,6 +154,7 @@ class ProgressRepository @Inject constructor(
                 )
             )
         }
+        listening?.delete(accountId, itemId)
         scheduler.schedulePush()
     }
 

@@ -15,7 +15,9 @@ import com.absreader.sync.abs.AbsLibrary
 import com.absreader.sync.abs.AbsLibraryItem
 import com.absreader.sync.abs.AbsSort
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -35,8 +37,13 @@ class CarLibrary @Inject constructor(
     private val downloadDao: AudioDownloadDao,
 ) {
     private class Cached(val at: Long, val entries: List<CarEntry>)
+    private class Kept<T>(val at: Long, val value: T)
 
     private val cache = ConcurrentHashMap<String, Cached>()
+
+    /** Each library's way of listing and, where they had to be fetched, its audiobooks; by account and library. */
+    private val scans = ConcurrentHashMap<String, Kept<CarScan>>()
+    private val audiobooks = ConcurrentHashMap<String, Kept<List<AbsLibraryItem>>>()
 
     /** Names seen while browsing, for the car's look-ups of a single folder. */
     private val names = ConcurrentHashMap<String, String>()
@@ -53,7 +60,7 @@ class CarLibrary @Inject constructor(
                 CarTree.continueListening(listening.observeContinueListening(account.id).first(), downloadedIds(account.id))
             CarNode.Downloads -> CarTree.downloads(downloadDao.observeAll(account.id).first())
             is CarNode.Library -> CarTree.library(node.libraryId)
-            else -> remote(account, CarNode.encode(node)) { client, downloaded -> fetch(client, node, downloaded) }
+            else -> remote(account, CarNode.encode(node)) { client, downloaded -> fetch(account.id, client, node, downloaded) }
         }
     }
 
@@ -63,7 +70,7 @@ class CarLibrary @Inject constructor(
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return CarTree.message(CarMessage.NoResults)
         val found = remote(account, "search|${trimmed.lowercase()}") { client, downloaded ->
-            CarTree.searchResults(bookLibraries(client).map { client.search(it.id, trimmed, limit = 25) }, downloaded)
+            CarTree.searchResults(bookLibraries(client).map { client.search(it.id, trimmed, limit = SEARCH_FETCH) }, downloaded)
         }
         val failed = found.singleOrNull()?.node.let { it is CarNode.Message && it.reason != CarMessage.NoResults }
         return if (failed) {
@@ -73,14 +80,15 @@ class CarLibrary @Inject constructor(
         }
     }
 
-    /** The audiobook a voice search ("play … on ABS Reader") should start, or null. */
-    suspend fun firstSearchHit(query: String): String? = search(query).firstNotNullOfOrNull { (it.node as? CarNode.Book)?.itemId }
-
     /** The audiobook listened to most recently, to resume with the car's play button. */
     suspend fun mostRecent(): String? {
         val account = accounts.awaitActiveAccount() ?: return null
         return listening.observeContinueListening(account.id, limit = 1).first().firstOrNull()?.itemId
     }
+
+    /** Why there is nothing to resume, when [mostRecent] finds nothing. */
+    suspend fun nothingToResume(): CarMessage =
+        if (accounts.awaitActiveAccount() == null) CarMessage.SignedOut else CarMessage.NothingInProgress
 
     /** One entry on its own, for browsers that look an id up (Media3 subscriptions do). */
     suspend fun item(node: CarNode): CarEntry? = when (node) {
@@ -116,8 +124,7 @@ class CarLibrary @Inject constructor(
     suspend fun refreshListening(): Boolean {
         val (account, client) = accounts.activeClient() ?: return false
         return try {
-            val all = progress.pullAll(account.id, client)
-            listening.applyRemoteAll(account.id, all)
+            val all = listening.syncAll(account.id) { progress.pullAll(account.id, client) }
             // "Continue listening" takes titles from the books table: fetch the ones it lacks.
             all.filter { ListeningMerge.hasListening(it) && !it.isFinished && it.currentTime > 0 }
                 .sortedByDescending { it.lastUpdate }
@@ -132,10 +139,17 @@ class CarLibrary @Inject constructor(
         }
     }
 
-    private suspend fun fetch(client: AbsClient, node: CarNode, downloaded: Set<String>): List<CarEntry> = when (node) {
+    private suspend fun fetch(accountId: String, client: AbsClient, node: CarNode, downloaded: Set<String>): List<CarEntry> = when (node) {
         CarNode.RecentlyAdded -> CarTree.recentlyAdded(
             bookLibraries(client).map { library ->
-                client.libraryItems(library.id, 0, limit = CarTree.RECENT_LIMIT, sort = AbsSort.AddedAt, descending = true, filter = null).results
+                val scan = scan(accountId, client, library.id)
+                if (scan == CarScan.Everything) {
+                    audiobooks(accountId, client, library.id, scan)
+                } else {
+                    filters(scan).flatMap {
+                        client.libraryItems(library.id, 0, limit = CarTree.RECENT_LIMIT, sort = AbsSort.AddedAt, descending = true, filter = it).results
+                    }
+                }
             },
             downloaded,
         )
@@ -145,20 +159,31 @@ class CarLibrary @Inject constructor(
             CarTree.libraries(libraries)
         }
         is CarNode.Books -> {
-            val page = client.libraryItems(node.libraryId, node.page ?: 0, limit = CarTree.FOLDER_SIZE, sort = AbsSort.Title, filter = null)
-            if (node.page == null && page.total > CarTree.FOLDER_SIZE) {
-                CarTree.pageFolders(page.total, "Titles") { CarNode.Books(node.libraryId, it) }
+            val scan = scan(accountId, client, node.libraryId)
+            val folder: (Int) -> CarNode = { CarNode.Books(node.libraryId, it) }
+            if (scan == CarScan.Both || scan == CarScan.Everything) {
+                paged(audiobooks(accountId, client, node.libraryId, scan), node.page, "Titles", folder) { CarTree.books(it, downloaded) }
             } else {
-                CarTree.books(page.results, downloaded)
+                val filter = filters(scan).single()
+                val page = client.libraryItems(node.libraryId, node.page ?: 0, limit = CarTree.FOLDER_SIZE, sort = AbsSort.Title, filter = filter)
+                if (node.page == null && page.total > CarTree.FOLDER_SIZE) CarTree.pageFolders(page.total, "Titles", folder)
+                else CarTree.books(page.results, downloaded)
             }
         }
         is CarNode.SeriesList -> {
-            val page = client.series(node.libraryId, node.page ?: 0, limit = CarTree.FOLDER_SIZE)
-            page.results.forEach { names[CarNode.encode(CarNode.Series(node.libraryId, it.id))] = it.name }
-            if (node.page == null && page.total > CarTree.FOLDER_SIZE) {
-                CarTree.pageFolders(page.total, "Series") { CarNode.SeriesList(node.libraryId, it) }
+            val folder: (Int) -> CarNode = { CarNode.SeriesList(node.libraryId, it) }
+            if (scan(accountId, client, node.libraryId) == CarScan.All) {
+                val page = client.series(node.libraryId, node.page ?: 0, limit = CarTree.FOLDER_SIZE)
+                page.results.forEach { names[CarNode.encode(CarNode.Series(node.libraryId, it.id))] = it.name }
+                if (node.page == null && page.total > CarTree.FOLDER_SIZE) CarTree.pageFolders(page.total, "Series", folder)
+                else CarTree.series(node.libraryId, page.results)
             } else {
-                CarTree.series(node.libraryId, page.results)
+                // Leave out series with only ebooks, which takes the whole list to number the folders.
+                val series = CarTree.audioSeries(
+                    allPages(CarTree.FOLDER_SIZE) { page -> client.series(node.libraryId, page, limit = CarTree.FOLDER_SIZE).let { it.results to it.total } },
+                )
+                series.forEach { names[CarNode.encode(CarNode.Series(node.libraryId, it.id))] = it.name }
+                paged(series, node.page, "Series", folder) { CarTree.series(node.libraryId, it) }
             }
         }
         is CarNode.Series -> {
@@ -166,16 +191,64 @@ class CarLibrary @Inject constructor(
             CarTree.seriesBooks(allItems(client, node.libraryId, AbsFilter.Series(node.seriesId)), name, downloaded)
         }
         is CarNode.Authors -> {
-            val authors = client.authors(node.libraryId).filter { it.numBooks > 0 }
-            authors.forEach { names[CarNode.encode(CarNode.Author(node.libraryId, it.id))] = it.name }
-            when {
-                node.page != null -> CarTree.authors(node.libraryId, CarTree.slice(authors, node.page, CarTree.FOLDER_SIZE))
-                authors.size > CarTree.FOLDER_SIZE -> CarTree.pageFolders(authors.size, "Authors") { CarNode.Authors(node.libraryId, it) }
-                else -> CarTree.authors(node.libraryId, authors)
+            val scan = scan(accountId, client, node.libraryId)
+            val everyone = client.authors(node.libraryId)
+            val authors = if (scan == CarScan.All) {
+                everyone.filter { it.numBooks > 0 }
+            } else {
+                val books = audiobooks(accountId, client, node.libraryId, scan)
+                withContext(Dispatchers.Default) { CarTree.audioAuthors(everyone, books) }
             }
+            authors.forEach { names[CarNode.encode(CarNode.Author(node.libraryId, it.id))] = it.name }
+            paged(authors, node.page, "Authors", { CarNode.Authors(node.libraryId, it) }) { CarTree.authors(node.libraryId, it) }
         }
         is CarNode.Author -> CarTree.books(allItems(client, node.libraryId, AbsFilter.Author(node.authorId)), downloaded)
         else -> emptyList()
+    }
+
+    /** The part of [all] for [page]; for the list itself (null), folders when it's long. */
+    private fun <T> paged(all: List<T>, page: Int?, label: String, folder: (Int) -> CarNode, entries: (List<T>) -> List<CarEntry>): List<CarEntry> = when {
+        page != null -> entries(CarTree.slice(all, page, CarTree.FOLDER_SIZE))
+        all.size > CarTree.FOLDER_SIZE -> CarTree.pageFolders(all.size, label, folder)
+        else -> entries(all)
+    }
+
+    private fun filters(scan: CarScan): List<AbsFilter?> = when (scan) {
+        CarScan.All, CarScan.Everything -> listOf(null)
+        CarScan.Single -> listOf(AbsFilter.SingleTrack)
+        CarScan.Multi -> listOf(AbsFilter.MultiTrack)
+        CarScan.Both -> listOf(AbsFilter.SingleTrack, AbsFilter.MultiTrack)
+    }
+
+    private suspend fun scan(accountId: String, client: AbsClient, libraryId: String): CarScan = keep(scans, "$accountId|$libraryId") {
+        suspend fun count(filter: AbsFilter?) = client.libraryItems(libraryId, 0, limit = 1, filter = filter).total
+        CarScan.pick(count(null), count(AbsFilter.SingleTrack), count(AbsFilter.MultiTrack))
+    }
+
+    /** Every audiobook of a library that also has ebooks, by title. */
+    private suspend fun audiobooks(accountId: String, client: AbsClient, libraryId: String, scan: CarScan): List<AbsLibraryItem> =
+        keep(audiobooks, "$accountId|$libraryId") {
+            val all = filters(scan).flatMap { filter ->
+                allPages(SCAN_PAGE) { page -> client.libraryItems(libraryId, page, limit = SCAN_PAGE, filter = filter).let { it.results to it.total } }
+            }
+            withContext(Dispatchers.Default) { CarTree.byTitle(all) }
+        }
+
+    private suspend fun <T> keep(store: ConcurrentHashMap<String, Kept<T>>, key: String, load: suspend () -> T): T {
+        val now = System.currentTimeMillis()
+        store[key]?.takeIf { now - it.at in 0..SCAN_KEPT_MS }?.let { return it.value }
+        return load().also { store[key] = Kept(now, it) }
+    }
+
+    /** Every page of a list; [load] gives a page's entries and how many there are in all. */
+    private suspend fun <T> allPages(size: Int, load: suspend (page: Int) -> Pair<List<T>, Int>): List<T> {
+        val all = mutableListOf<T>()
+        for (page in 0 until SCAN_MAX / size) {
+            val (results, total) = load(page)
+            all += results
+            if (results.isEmpty() || all.size >= total) break
+        }
+        return all
     }
 
     /** Every item matching [filter] (a series or an author), a few pages at most. */
@@ -220,5 +293,12 @@ class CarLibrary @Inject constructor(
     private companion object {
         const val CACHE_MS = 2 * 60_000L
         const val MAX_FILTER_PAGES = 5
+        /** Search results asked for per library: ebooks among them are left out afterwards. */
+        const val SEARCH_FETCH = 100
+        /** A library's make-up and its audiobook list change rarely, and cost more to fetch. */
+        const val SCAN_KEPT_MS = 10 * 60_000L
+        const val SCAN_PAGE = 500
+        /** At most this many entries are fetched to pick from. */
+        const val SCAN_MAX = 10_000
     }
 }

@@ -92,7 +92,6 @@ class HardcoverSyncTest {
         repo = TrackerRepository(
             listOf(tracker), db.trackerLinkDao(), db.bookDao(), db.progressDao(), credentials, scheduler,
             service, db.annotationDao(), journalSpacingMs = 0, listening = db.listeningDao(),
-            isPlaying = { _, itemId -> itemId == playing },
         )
         annotations = AnnotationRepository(db.annotationDao(), credentials, scheduler)
     }
@@ -106,9 +105,6 @@ class HardcoverSyncTest {
         }
         db.close()
     }
-
-    /** The item playing on this device, if any. */
-    private var playing: String? = null
 
     private suspend fun connect() =
         credentials.setHardcover(OAuthTokens("token", null, expiresAt = Long.MAX_VALUE, userId = 7, username = "me", apiToken = true))
@@ -397,41 +393,46 @@ class HardcoverSyncTest {
         assertEquals("Reading", db.trackerLinkDao().get("a", "item", "Hardcover")!!.lastPushedStatus)
     }
 
-    @Test fun `listening waits until the book is paused while reading still syncs`() = runTest {
-        connect()
+    private suspend fun linkBoth(change: (TrackerLinkEntity) -> TrackerLinkEntity = { it }) {
         linkBook()
-        db.trackerLinkDao().upsert(db.trackerLinkDao().get("a", "item", "Hardcover")!!.copy(audioEditionId = "300", audioSeconds = 36_000))
-        db.progressDao().upsert(ProgressEntity("a", "item", null, 0.5, null, false, 1, 0, dirty = false))
-        db.listeningDao().upsert(ListeningEntity("a", "item", 9_000.0, 36_000.0, false, 1, 1, dirty = false))
-        answers += "user_books(where" to """{"data":{"user_books":[{"id":5,"status_id":2,"user_book_reads":[{"id":9,"progress_pages":100,"edition":{"id":200,"pages":600,"reading_format_id":1}}]}]}}"""
-        answers += "update_user_book_read(" to """{"data":{"update_user_book_read":{"id":9,"error":null}}}"""
-        answers += "insert_user_book_read(" to """{"data":{"insert_user_book_read":{"id":10,"error":null}}}"""
-
-        playing = "item"
-        repo.pushAll()
-        assertEquals("300", calls("update_user_book_read(").single().second["o"]!!.jsonObject["progress_pages"]!!.jsonPrimitive.content)
-        assertTrue(calls("insert_user_book_read(").isEmpty())
-
-        // Syncing again while it still plays asks Hardcover nothing.
-        val before = requests.size
-        repo.pushAll()
-        assertEquals(before, requests.size)
-
-        playing = null
-        repo.pushAll()
-        assertEquals("9000", calls("insert_user_book_read(").single().second["o"]!!.jsonObject["progress_seconds"]!!.jsonPrimitive.content)
+        db.trackerLinkDao().upsert(change(db.trackerLinkDao().get("a", "item", "Hardcover")!!.copy(audioEditionId = "300", audioSeconds = 36_000)))
     }
 
-    @Test fun `sync now sends listening even while the book plays`() = runTest {
+    @Test fun `sync now sends only the kind used last when nothing moved`() = runTest {
         connect()
-        linkBook()
-        db.trackerLinkDao().upsert(db.trackerLinkDao().get("a", "item", "Hardcover")!!.copy(audioEditionId = "300", audioSeconds = 36_000))
-        db.listeningDao().upsert(ListeningEntity("a", "item", 9_000.0, 36_000.0, false, 1, 1, dirty = false))
-        answers += "user_books(where" to """{"data":{"user_books":[{"id":5,"status_id":2,"user_book_reads":[]}]}}"""
-        answers += "insert_user_book_read(" to """{"data":{"insert_user_book_read":{"id":10,"error":null}}}"""
-        playing = "item"
+        // The ebook was finished after listening to a quarter of the audiobook.
+        linkBoth { it.copy(lastPushedStatus = "Read", lastPushedProgress = 1.0, audioLastPushedStatus = "Reading", audioLastPushedProgress = 0.25) }
+        db.progressDao().upsert(ProgressEntity("a", "item", null, 1.0, null, true, 2_000, 2_000, dirty = false))
+        db.listeningDao().upsert(ListeningEntity("a", "item", 9_000.0, 36_000.0, false, 1_000, 1_000, dirty = false))
+        answers += "user_books(where" to """{"data":{"user_books":[{"id":5,"status_id":3,"user_book_reads":[]}]}}"""
         repo.pushAll(force = true)
-        assertEquals(1, calls("insert_user_book_read(").size)
+        // The book stays Read, and no read is added.
+        assertTrue(calls("update_user_book(").isEmpty())
+        assertTrue(calls("insert_user_book_read(").isEmpty())
+    }
+
+    @Test fun `sync now after finishing the audiobook adds no more reads`() = runTest {
+        connect()
+        linkBoth { it.copy(lastPushedStatus = "Reading", lastPushedProgress = 0.5, audioLastPushedStatus = "Read", audioLastPushedProgress = 1.0) }
+        db.progressDao().upsert(ProgressEntity("a", "item", null, 0.5, null, false, 1_000, 1_000, dirty = false))
+        db.listeningDao().upsert(ListeningEntity("a", "item", 36_000.0, 36_000.0, true, 2_000, 2_000, dirty = false))
+        answers += "user_books(where" to """{"data":{"user_books":[{"id":5,"status_id":3,"user_book_reads":[]}]}}"""
+        answers += "query ReadFinishedOn" to """{"data":{"user_book_reads":[]}}"""
+        repo.pushAll(force = true)
+        assertTrue(calls("update_user_book(").isEmpty())
+        assertTrue(calls("insert_user_book_read(").isEmpty())
+    }
+
+    @Test fun `the kind used last decides the book's status`() = runTest {
+        connect()
+        linkBoth()
+        db.progressDao().upsert(ProgressEntity("a", "item", null, 1.0, null, true, 2_000, 0, dirty = false))
+        db.listeningDao().upsert(ListeningEntity("a", "item", 9_000.0, 36_000.0, false, 1_000, 1_000, dirty = false))
+        answers += "user_books(where" to """{"data":{"user_books":[{"id":5,"status_id":1,"user_book_reads":[]}]}}"""
+        answers += "mutation Status" to """{"data":{"update_user_book":{"id":5,"error":null}}}"""
+        answers += "insert_user_book_read(" to """{"data":{"insert_user_book_read":{"id":10,"error":null}}}"""
+        repo.pushAll()
+        assertEquals(listOf("2", "3"), calls("mutation Status").map { it.second["s"]!!.jsonPrimitive.content })
     }
 
     // --- Regressions found reviewing PR 18 -------------------------------------------------------

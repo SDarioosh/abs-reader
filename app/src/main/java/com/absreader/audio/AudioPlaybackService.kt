@@ -1,13 +1,21 @@
 package com.absreader.audio
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.annotation.OptIn
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.IntentCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.CommandButton
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaConstants
 import androidx.media3.session.MediaLibraryService
@@ -17,6 +25,7 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
+import com.absreader.R
 import com.absreader.audio.car.CarAccess
 import com.absreader.audio.car.CarControllerPolicy
 import com.absreader.audio.car.CarCovers
@@ -126,6 +135,56 @@ class AudioPlaybackService : MediaLibraryService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
 
+    /**
+     * The widget's play button starts this as a foreground service, which Android closes the app for
+     * unless a notification follows within seconds. When Android has closed the app since the widget
+     * was drawn there is no book to show one for: show a placeholder and open the last book.
+     */
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action != Intent.ACTION_MEDIA_BUTTON) return super.onStartCommand(intent, flags, startId)
+        if (audio.hasBook) {
+            // Play will be refused, so no notification follows from it.
+            if (!audio.state.value.playing && audio.streamingBlocked) {
+                showPlaceholder()
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            }
+            return super.onStartCommand(intent, flags, startId)
+        }
+        showPlaceholder()
+        if (audio.opening) return super.onStartCommand(intent, flags, startId)
+        val key = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)?.keyCode
+        val pressedPause = intent.getBooleanExtra(EXTRA_PAUSE, false) || key !in PLAY_KEYS
+        scope.launch {
+            val target = if (pressedPause) null else resumeTarget()
+            if (target != null) audio.play(target)
+            if (target == null || !audio.awaitOpened()) {
+                // Nothing plays: the widget shows it, and its play button opens the app from now on.
+                audio.refreshWidget()
+                ServiceCompat.stopForeground(this@AudioPlaybackService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                stopSelf(startId)
+            }
+        }
+        return super.onStartCommand(null, flags, startId)
+    }
+
+    private fun showPlaceholder() {
+        val channel = DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID
+        getSystemService(NotificationManager::class.java)?.createNotificationChannel(
+            NotificationChannel(channel, getString(DefaultMediaNotificationProvider.DEFAULT_CHANNEL_NAME_RESOURCE_ID), NotificationManager.IMPORTANCE_LOW),
+        )
+        val notification = NotificationCompat.Builder(this, channel)
+            .setSmallIcon(R.drawable.ic_widget_play)
+            .setContentTitle("Opening audiobook\u2026")
+            .setContentIntent(audio.sessionActivity())
+            .setSilent(true)
+            .build()
+        try {
+            ServiceCompat.startForeground(this, PLACEHOLDER_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        } catch (_: IllegalStateException) {
+            // Started as an ordinary service from the background: no notification is due.
+        }
+    }
+
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Swiping the app away while paused ends listening (the position is saved); while playing, keep going.
         if (!audio.state.value.playing) {
@@ -182,20 +241,28 @@ class AudioPlaybackService : MediaLibraryService() {
         val query = item.requestMetadata.searchQuery
         // After the session's own call has returned: starting a book changes the session's player.
         scope.launch(Dispatchers.Main) {
-            val itemId = CarNode.bookItemId(mediaId) ?: when {
-                query == null -> null
-                query.isBlank() -> resumeTarget()
-                else -> library.firstSearchHit(query)
-            }
+            val itemId = CarNode.bookItemId(mediaId)
             when {
                 itemId != null -> audio.play(itemId)
-                !query.isNullOrBlank() -> audio.showIdleMessage("Couldn't find \u201c$query\u201d in your libraries.")
+                query == null -> Unit
+                query.isBlank() -> resumeLatest()
+                else -> {
+                    val found = library.search(query)
+                    val hit = CarTree.firstBook(found)
+                    if (hit != null) audio.play(hit) else audio.showIdleMessage(CarTree.searchFailure(found, query))
+                }
             }
         }
     }
 
     /** The book the play button resumes: the one loaded (perhaps after an error), else the latest one listened to. */
     private suspend fun resumeTarget(): String? = audio.state.value.takeIf { it.active }?.itemId ?: library.mostRecent()
+
+    /** Plays the latest book, or says why there is none. */
+    private suspend fun resumeLatest() {
+        val target = resumeTarget()
+        if (target != null) audio.play(target) else audio.showIdleMessage(library.nothingToResume().text)
+    }
 
     private fun <T : Any> future(block: suspend () -> T): ListenableFuture<T> {
         val future = SettableFuture.create<T>()
@@ -417,7 +484,7 @@ class AudioPlaybackService : MediaLibraryService() {
             isForPlayback: Boolean,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
             if (isForPlayback && access(controller) == CarAccess.Full && !audio.opening) {
-                scope.launch(Dispatchers.Main) { resumeTarget()?.let { audio.play(it) } }
+                scope.launch(Dispatchers.Main) { resumeLatest() }
             }
             return Futures.immediateFailedFuture(UnsupportedOperationException(HANDLED))
         }
@@ -438,22 +505,29 @@ class AudioPlaybackService : MediaLibraryService() {
         }
     }
 
-    private companion object {
-        const val SESSION_ID = "audiobook"
-        const val HANDLED = "Started by AudioPlayerController."
-        const val LISTENING_REFRESH_MS = 60_000L
+    companion object {
+        /** On the widget's pause button: with no book loaded, there is nothing to start. */
+        const val EXTRA_PAUSE = "com.absreader.audio.PAUSE"
+        /** Not the media notification's id, which then takes this one's place. */
+        private const val PLACEHOLDER_ID = 1002
 
-        const val ACTION_JUMP_BACK = "com.absreader.audio.JUMP_BACK"
-        const val ACTION_JUMP_FORWARD = "com.absreader.audio.JUMP_FORWARD"
-        const val ACTION_SPEED = "com.absreader.audio.SPEED"
-        val JUMP_BACK = SessionCommand(ACTION_JUMP_BACK, Bundle.EMPTY)
-        val JUMP_FORWARD = SessionCommand(ACTION_JUMP_FORWARD, Bundle.EMPTY)
-        val SPEED = SessionCommand(ACTION_SPEED, Bundle.EMPTY)
+        private val PLAY_KEYS = setOf(KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK)
 
-        fun withButtons(commands: androidx.media3.session.SessionCommands): androidx.media3.session.SessionCommands =
+        private const val SESSION_ID = "audiobook"
+        private const val HANDLED = "Started by AudioPlayerController."
+        private const val LISTENING_REFRESH_MS = 60_000L
+
+        private const val ACTION_JUMP_BACK = "com.absreader.audio.JUMP_BACK"
+        private const val ACTION_JUMP_FORWARD = "com.absreader.audio.JUMP_FORWARD"
+        private const val ACTION_SPEED = "com.absreader.audio.SPEED"
+        private val JUMP_BACK = SessionCommand(ACTION_JUMP_BACK, Bundle.EMPTY)
+        private val JUMP_FORWARD = SessionCommand(ACTION_JUMP_FORWARD, Bundle.EMPTY)
+        private val SPEED = SessionCommand(ACTION_SPEED, Bundle.EMPTY)
+
+        private fun withButtons(commands: androidx.media3.session.SessionCommands): androidx.media3.session.SessionCommands =
             commands.buildUpon().add(JUMP_BACK).add(JUMP_FORWARD).add(SPEED).build()
 
-        val SPEED_ICONS = mapOf(
+        private val SPEED_ICONS = mapOf(
             0.5f to CommandButton.ICON_PLAYBACK_SPEED_0_5,
             0.8f to CommandButton.ICON_PLAYBACK_SPEED_0_8,
             1.0f to CommandButton.ICON_PLAYBACK_SPEED_1_0,

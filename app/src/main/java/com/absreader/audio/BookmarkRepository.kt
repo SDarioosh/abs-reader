@@ -80,6 +80,8 @@ class BookmarkRepository @Inject constructor(
     @ApplicationScope private val scope: CoroutineScope,
 ) {
     private val mutex = Mutex()
+    /** One push at a time, so a delete can't overtake the add it undoes. */
+    private val pushMutex = Mutex()
 
     fun observe(accountId: String, itemId: String): Flow<List<BookmarkEntity>> = dao.observe(accountId, itemId)
 
@@ -111,9 +113,9 @@ class BookmarkRepository @Inject constructor(
     suspend fun delete(bookmark: BookmarkEntity) {
         mutex.withLock {
             val current = dao.get(bookmark.accountId, bookmark.itemId, bookmark.time) ?: return
-            // Never sent: nothing to delete on the server.
-            if (current.pending == BookmarkEntity.CREATE) dao.delete(current.accountId, current.itemId, current.time)
-            else dao.upsert(current.copy(pending = BookmarkEntity.DELETE))
+            // Also one not confirmed as added: the server may have it all the same (being sent right
+            // now, or the answer was lost), and would bring it back. Deleting one it lacks is fine.
+            dao.upsert(current.copy(pending = BookmarkEntity.DELETE))
         }
         pushSoon()
     }
@@ -138,7 +140,7 @@ class BookmarkRepository @Inject constructor(
     }
 
     /** Sends every bookmark changed here. Throws [AbsException.Network] (after trying all) when offline. */
-    suspend fun pushDirty() {
+    suspend fun pushDirty(): Unit = pushMutex.withLock {
         var networkError: AbsException.Network? = null
         for (row in dao.getPending()) {
             val account = accountDao.get(row.accountId) ?: continue

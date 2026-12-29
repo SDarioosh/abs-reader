@@ -125,4 +125,17 @@ class AudioDownloadRulesTest {
         assertEquals(AudioDownloadState.None, AudioDownloadRules.resolve(null, null))
         assertEquals(AudioDownloadState.None, AudioDownloadRules.resolve(null, AudioWork(AudioWork.Phase.Ended)))
     }
+
+    @Test fun `a failed download that was cancelled is gone`() {
+        assertEquals(AudioDownloadState.None, AudioDownloadRules.resolve(null, AudioWork(AudioWork.Phase.Failed, error = "Disk full")))
+    }
+
+    @Test fun `turning Wi-Fi only on restarts downloads running over any network`() {
+        val running = AudioWork.Phase.Running
+        assertTrue(AudioDownloadRules.requeue(running, wasWifiOnly = false, wifiOnly = true))
+        assertFalse(AudioDownloadRules.requeue(running, wasWifiOnly = true, wifiOnly = true))
+        assertFalse(AudioDownloadRules.requeue(running, wasWifiOnly = true, wifiOnly = false))
+        assertTrue(AudioDownloadRules.requeue(AudioWork.Phase.Queued, wasWifiOnly = true, wifiOnly = false))
+        assertFalse(AudioDownloadRules.requeue(AudioWork.Phase.Failed, wasWifiOnly = false, wifiOnly = true))
+    }
 }

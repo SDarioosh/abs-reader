@@ -341,7 +341,7 @@ interface ListeningDao {
         SELECT l.accountId, l.itemId, b.title, b.author, b.ebookFormat, l.currentTime, l.duration, l.isFinished,
                l.localUpdatedAt, l.remoteUpdatedAt
         FROM listening l JOIN books b ON b.accountId = l.accountId AND b.itemId = l.itemId
-        WHERE l.accountId = :accountId AND l.isFinished = 0 AND l.currentTime > 0
+        WHERE l.accountId = :accountId AND l.isFinished = 0 AND l.currentTime > 0 AND l.hidden = 0
         """
     )
     fun observeInProgress(accountId: String): Flow<List<ListeningWithBook>>
@@ -352,11 +352,14 @@ interface ListeningDao {
     /** Clears the dirty flag only if nothing changed locally since the push started. */
     @Query(
         """
-        UPDATE listening SET dirty = 0, remoteUpdatedAt = :remoteUpdatedAt
+        UPDATE listening SET dirty = 0, remoteUpdatedAt = :remoteUpdatedAt, serverTime = currentTime
         WHERE accountId = :accountId AND itemId = :itemId AND localUpdatedAt = :pushedLocalUpdatedAt AND dirty = 1
         """
     )
     suspend fun markPushed(accountId: String, itemId: String, pushedLocalUpdatedAt: Long, remoteUpdatedAt: Long)
+
+    @Query("DELETE FROM listening WHERE accountId = :accountId AND itemId = :itemId")
+    suspend fun delete(accountId: String, itemId: String)
 }
 
 /** A listening position with the book's title, for "Continue listening". */

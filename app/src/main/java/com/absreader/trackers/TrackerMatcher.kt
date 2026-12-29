@@ -1,5 +1,7 @@
 package com.absreader.trackers
 
+import com.absreader.data.db.ListeningEntity
+import com.absreader.data.db.ProgressEntity
 import java.text.Normalizer
 
 /** Decides whether a tracker's book is the same as ours, strictly enough to link without asking. */
@@ -42,6 +44,18 @@ object TrackerMatcher {
         finished -> ReadingStatus.Read
         progress > 0.0 -> ReadingStatus.Reading
         else -> null
+    }
+
+    /**
+     * Whether a book was listened to more recently than it was read; false when it was only read.
+     * A side that never got anywhere (no position) doesn't count.
+     */
+    fun listenedLast(reading: ProgressEntity?, listening: ListeningEntity?): Boolean {
+        val listened = listening?.takeIf { statusFor(it.progress, it.isFinished) != null } ?: return false
+        val read = reading?.takeIf { statusFor(it.progress, it.isFinished) != null } ?: return true
+        // A position that came from the server has only the server's time.
+        val readAt = read.localUpdatedAt.takeIf { it > 0 } ?: read.remoteUpdatedAt
+        return listened.localUpdatedAt >= readAt
     }
 
     private val ARTICLES = setOf("the", "a", "an")

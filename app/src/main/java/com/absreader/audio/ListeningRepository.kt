@@ -7,7 +7,9 @@ import com.absreader.data.db.ListeningEntity
 import com.absreader.data.db.ListeningWithBook
 import com.absreader.sync.ClockOffsets
 import com.absreader.sync.ProgressSyncScheduler
+import com.absreader.sync.ProgressMerge
 import com.absreader.sync.ServerClock
+import com.absreader.sync.abs.AbsClient
 import com.absreader.sync.abs.AbsException
 import com.absreader.sync.abs.AbsListeningUpdate
 import com.absreader.sync.abs.AbsMediaProgress
@@ -63,14 +65,22 @@ internal object ListeningMerge {
 
     private fun hasUnsentPosition(local: ListeningEntity?): Boolean = local != null && local.dirty && !local.isFinished
 
-    /** Whether the server's copy should replace [local]: it's newer than what we last saw and than our unsent change. */
+    /**
+     * Whether the server's copy should replace [local]: it's newer than what we last saw and than
+     * our unsent change, and its listening position moved. The record's time also changes when the
+     * ebook is read, which says nothing about listening.
+     */
     fun takeRemote(local: ListeningEntity?, remote: AbsMediaProgress): Boolean {
         if (!hasListening(remote)) return false
         if (local == null) return true
         if (remote.lastUpdate <= local.remoteUpdatedAt) return false
-        if (local.dirty && local.localUpdatedAt >= remote.lastUpdate) return false
-        return true
+        if (!local.dirty) return !samePosition(remote.currentTime, local.currentTime) || finished(remote) != local.isFinished
+        if (local.localUpdatedAt >= remote.lastUpdate) return false
+        return local.serverTime == null || !samePosition(remote.currentTime, local.serverTime)
     }
+
+    /** Positions this close (seconds) are the same: the server may round them. */
+    fun samePosition(a: Double, b: Double): Boolean = kotlin.math.abs(a - b) < 1.0
 }
 
 /**
@@ -99,15 +109,15 @@ class ListeningRepository @Inject constructor(
 
     /**
      * Called by the player: while [itemId] plays here, positions from other devices (or the echo of
-     * this device's own syncs) don't replace it; the player's next save wins. Trackers aren't told
-     * about it either until it stops. Null when nothing plays.
+     * this device's own syncs) don't replace it; the player's next save wins. Its saves don't start
+     * tracker syncs either until it stops. Null when nothing plays.
      */
     fun setPlaying(accountId: String, itemId: String?) {
         playing = itemId?.let { accountId to it }
     }
 
     /** Whether this device is playing [itemId] now; stalls to buffer or for a call still count. */
-    fun isPlaying(accountId: String, itemId: String) = playing == (accountId to itemId)
+    private fun isPlaying(accountId: String, itemId: String) = playing == (accountId to itemId)
 
     fun observe(accountId: String, itemId: String): Flow<ListeningEntity?> = dao.observe(accountId, itemId)
 
@@ -115,8 +125,8 @@ class ListeningRepository @Inject constructor(
 
     /**
      * Records the position. [onServer] is true when a session sync just saved it there, so nothing
-     * is left to push; otherwise a push is scheduled. Hardcover isn't updated by the saves made while
-     * the book plays, only by the one made when it's paused, closed or finished ([setPlaying]).
+     * is left to push; otherwise a push is scheduled. Saves made while the book plays don't start a
+     * Hardcover sync; the one made when it's paused, closed or finished does, shortly after.
      */
     suspend fun save(accountId: String, itemId: String, currentTime: Double, duration: Double, finished: Boolean, onServer: Boolean) {
         // A save that lands after the account signed out would leave a row that its next sign-in
@@ -135,22 +145,62 @@ class ListeningRepository @Inject constructor(
                     localUpdatedAt = now,
                     remoteUpdatedAt = if (onServer) now else old?.remoteUpdatedAt ?: 0L,
                     dirty = !onServer,
+                    serverTime = if (onServer) currentTime else old?.serverTime,
                 )
             )
         }
         if (!onServer) scheduler.schedulePush()
-        if (!isPlaying(accountId, itemId)) trackerSync.schedule()
+        if (!isPlaying(accountId, itemId)) trackerSync.schedule(delaySeconds = TRACKER_DELAY_SECONDS)
     }
 
     /** Takes the server's position when it's newer. Returns true if it replaced ours. */
     suspend fun applyRemote(accountId: String, remote: AbsMediaProgress): Boolean = mutex.withLock {
-        if (isPlaying(accountId, remote.libraryItemId)) return@withLock false
-        val local = dao.get(accountId, remote.libraryItemId)
-        if (!ListeningMerge.takeRemote(local, remote)) return@withLock false
+        applyLocked(accountId, remote, dao.get(accountId, remote.libraryItemId))
+    }
+
+    private suspend fun applyLocked(accountId: String, remote: AbsMediaProgress, local: ListeningEntity?): Boolean {
+        if (isPlaying(accountId, remote.libraryItemId)) return false
+        if (!ListeningMerge.takeRemote(local, remote)) {
+            // The same position, but the server may have hidden or unhidden the book.
+            if (local != null && !local.dirty && remote.lastUpdate > local.remoteUpdatedAt && remote.hideFromContinueListening != local.hidden) {
+                dao.upsert(local.copy(hidden = remote.hideFromContinueListening))
+            }
+            return false
+        }
         val entity = remoteEntity(accountId, remote, local)
         dao.upsert(entity)
         _remoteChanges.tryEmit(RemoteListeningChange(accountId, entity.itemId, entity.currentTime, entity.isFinished))
-        true
+        return true
+    }
+
+    /**
+     * Asks the server for the book's position and takes it if someone listened further elsewhere
+     * since. Returns the position to go by when it replaced ours, else null. Throws when the server
+     * can't be reached.
+     */
+    suspend fun refresh(accountId: String, client: AbsClient, itemId: String): ListeningEntity? {
+        val remote = client.progress(itemId) ?: return null
+        return if (applyRemote(accountId, remote)) dao.get(accountId, itemId) else null
+    }
+
+    /**
+     * Fetches the user's whole progress list with [load] and merges it. Audiobooks whose record is
+     * gone from the server (their progress was discarded on another device) are forgotten here too.
+     */
+    suspend fun syncAll(accountId: String, load: suspend () -> List<AbsMediaProgress>): List<AbsMediaProgress> {
+        val requestedAt = clock.now(ClockOffsets.serverOf(accountId))
+        val all = load()
+        applyRemoteAll(accountId, all)
+        val ids = all.mapTo(HashSet()) { it.libraryItemId }
+        mutex.withLock {
+            for (local in dao.getAll(accountId)) {
+                // One saved just before the request may not be in the list yet.
+                val settled = !local.dirty && local.remoteUpdatedAt > 0 &&
+                    local.remoteUpdatedAt + 2 * ProgressMerge.CLOCK_UNCERTAINTY_MS < requestedAt
+                if (settled && local.itemId !in ids && !isPlaying(accountId, local.itemId)) dao.delete(accountId, local.itemId)
+            }
+        }
+        return all
     }
 
     /**
@@ -161,15 +211,7 @@ class ListeningRepository @Inject constructor(
         if (remotes.isEmpty()) return emptyList()
         return mutex.withLock {
             val locals = dao.getAll(accountId).associateBy { it.itemId }
-            remotes.filter { remote ->
-                if (isPlaying(accountId, remote.libraryItemId)) return@filter false
-                val local = locals[remote.libraryItemId]
-                if (!ListeningMerge.takeRemote(local, remote)) return@filter false
-                val entity = remoteEntity(accountId, remote, local)
-                dao.upsert(entity)
-                _remoteChanges.tryEmit(RemoteListeningChange(accountId, entity.itemId, entity.currentTime, entity.isFinished))
-                true
-            }.map { it.libraryItemId }
+            remotes.filter { applyLocked(accountId, it, locals[it.libraryItemId]) }.map { it.libraryItemId }
         }
     }
 
@@ -182,19 +224,26 @@ class ListeningRepository @Inject constructor(
         localUpdatedAt = remote.lastUpdate,
         remoteUpdatedAt = remote.lastUpdate,
         dirty = false,
+        serverTime = remote.currentTime,
+        hidden = remote.hideFromContinueListening,
     )
 
     /** Audiobooks started and not finished, newest first (see [ContinueListening]). */
     fun observeContinueListening(accountId: String, limit: Int = ContinueListening.LIMIT): Flow<List<ListeningWithBook>> =
         dao.observeInProgress(accountId).map { ContinueListening.order(it, limit) }
 
-    /** Sends every position saved without a session. Throws [AbsException.Network] (after trying all) when offline. */
+    /**
+     * Sends every position saved without a session, unless someone listened elsewhere after it was
+     * saved: then the server's position is taken instead. Throws [AbsException.Network] (after trying
+     * all) when offline.
+     */
     suspend fun pushDirty() {
         var networkError: AbsException.Network? = null
         for (row in dao.getDirty()) {
             val account = accountDao.get(row.accountId) ?: continue
             val client = accounts.client(account)
             try {
+                if (refresh(row.accountId, client, row.itemId) != null) continue
                 val sentAt = clock.now(account.serverUrl)
                 client.updateListening(row.itemId, AbsListeningUpdate(row.currentTime, row.duration, row.progress, isFinished = true.takeIf { row.isFinished }))
                 dao.markPushed(row.accountId, row.itemId, row.localUpdatedAt, sentAt)
@@ -208,5 +257,10 @@ class ListeningRepository @Inject constructor(
             }
         }
         networkError?.let { throw it }
+    }
+
+    private companion object {
+        /** How long after a pause Hardcover hears about it, so pressing pause twice sends one update. */
+        const val TRACKER_DELAY_SECONDS = 10L
     }
 }

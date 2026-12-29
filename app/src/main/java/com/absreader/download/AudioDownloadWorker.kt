@@ -60,6 +60,10 @@ class AudioDownloadWorker @AssistedInject constructor(
     /** A failure that trying again won't fix. */
     private class Permanent(message: String) : Exception(message)
 
+    /** Whether this attempt saved anything that the next one can build on. */
+    private var progressed = false
+    private val stalls = context.getSharedPreferences("audio_download_stalls", Context.MODE_PRIVATE)
+
     private var foregroundAllowed = true
     private var lastNotifiedPercent = Int.MIN_VALUE
 
@@ -113,21 +117,41 @@ class AudioDownloadWorker @AssistedInject constructor(
             dao.setCompleted(accountId, itemId, System.currentTimeMillis())
             // Best effort: link the book on connected trackers while we're online anyway.
             runCatching { trackers.autoMatch(accountId, itemId) }
+            clearStalls()
             Result.success()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Permanent) {
             Result.failure(error(e.message))
         } catch (e: AbsException.Network) {
-            if (runAttemptCount < MAX_RETRIES) Result.retry() else Result.failure(error(e.message))
+            retryOrFail(e.message)
         } catch (e: AbsException.Http) {
-            if (e.status >= 500 && runAttemptCount < MAX_RETRIES) Result.retry() else Result.failure(error(e.message))
+            if (e.status >= 500) retryOrFail(e.message) else Result.failure(error(e.message))
         } catch (e: AbsException) {
             Result.failure(error(e.message))
         } catch (e: IOException) {
             Result.failure(error(e.message))
         }
     }
+
+    /**
+     * Tries again until several attempts in a row saved nothing. WorkManager's own count also goes up
+     * each time Wi-Fi drops, so a long book would run out of attempts while it's getting there.
+     */
+    private fun retryOrFail(message: String?): Result {
+        val key = "${currentAccount()}|${currentItem()}"
+        // A download started anew doesn't carry over the count of one that was cancelled.
+        val before = if (runAttemptCount == 0) 0 else stalls.getInt(key, 0)
+        val count = if (progressed) 0 else before + 1
+        if (count >= AudioDownloadRules.MAX_STALLS) {
+            clearStalls()
+            return Result.failure(error(message))
+        }
+        stalls.edit().putInt(key, count).apply()
+        return Result.retry()
+    }
+
+    private fun clearStalls() = stalls.edit().remove("${currentAccount()}|${currentItem()}").apply()
 
     /** The saved file list, or a new one from the server for a download that hasn't been read yet. */
     private suspend fun plan(accountId: String, itemId: String, client: AbsClient): Pair<AudioDownloadEntity, List<AudioFileEntity>> {
@@ -250,12 +274,14 @@ class AudioDownloadWorker @AssistedInject constructor(
                             throw AbsException.Storage(e)
                         }
                         written += n
+                        progressed = true
                         onProgress(written, total)
                     }
                 }
                 if (expectedSize > 0 && written > expectedSize) {
                     // Longer than the file: written twice over. Start it again.
                     part.delete()
+                    progressed = false
                     throw AbsException.Network(IOException("The download has to start over."))
                 }
                 if (expectedSize > 0 && written < expectedSize) {
@@ -347,7 +373,6 @@ class AudioDownloadWorker @AssistedInject constructor(
 
         private const val PART = ".part"
         private const val BUFFER = 64 * 1024
-        private const val MAX_RETRIES = 5
         private const val SPACE_MARGIN = 50L * 1024 * 1024
         private const val MAX_COVER_BYTES = 4 * 1024 * 1024
         private const val CHANNEL = "downloads"

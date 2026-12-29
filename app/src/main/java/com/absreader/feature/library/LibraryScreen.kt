@@ -151,7 +151,7 @@ fun LibraryScreen(
                                 }
                                 item(span = { GridItemSpan(maxLineSpan) }) {
                                     Text(
-                                        "All ebooks",
+                                        "All books",
                                         style = MaterialTheme.typography.titleMedium,
                                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
                                     )
@@ -196,7 +196,7 @@ fun LibraryScreen(
 }
 
 private fun emptyMessage(state: LibraryUiState) =
-    if (state.query.isNotBlank()) "No ebooks match \"${state.query}\"." else "This library has no ebooks yet."
+    if (state.query.isNotBlank()) "No books match \"${state.query}\"." else "This library has no books yet."
 
 /** Audiobooks in progress. A tap opens the player; a long press offers the book's page. */
 @Composable

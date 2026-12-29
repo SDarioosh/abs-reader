@@ -99,7 +99,7 @@ class LiveSyncManager @Inject constructor(
                     refreshedOnce = false
                     // Catch up on anything missed while disconnected.
                     scope.launch {
-                        runCatching { listening.applyRemoteAll(account.id, progress.pullAll(account.id, client)) }
+                        runCatching { listening.syncAll(account.id) { progress.pullAll(account.id, client) } }
                         runCatching { bookmarks.refresh(account.id, client) }
                     }
                 }
@@ -171,7 +171,7 @@ class LiveSyncManager @Inject constructor(
                 // A book missing from the whole list may have been marked unread elsewhere.
                 val client = batch.completeFrom ?: continue
                 if (runCatching { progress.hasMissing(accountId, batch.records) }.getOrDefault(false)) {
-                    runCatching { listening.applyRemoteAll(accountId, progress.pullAll(accountId, client)) }
+                    runCatching { listening.syncAll(accountId) { progress.pullAll(accountId, client) } }
                 }
             }
         }

@@ -86,11 +86,25 @@ internal object AudioDownloadRules {
         row?.completedAt != null -> AudioDownloadState.Downloaded(row.totalBytes)
         work?.phase == AudioWork.Phase.Running -> AudioDownloadState.Running(work.percent, work.file, work.files)
         work?.phase == AudioWork.Phase.Queued -> AudioDownloadState.Queued(work.wifiOnly)
+        // Cancelled or deleted after it failed: WorkManager keeps the failed record for a while.
+        row == null -> AudioDownloadState.None
         work?.phase == AudioWork.Phase.Failed -> AudioDownloadState.Failed(work.error ?: "Download failed.")
         // Files are kept, so downloading again picks up where it stopped.
-        row != null -> AudioDownloadState.Failed("The download stopped before it finished.")
-        else -> AudioDownloadState.None
+        else -> AudioDownloadState.Failed("The download stopped before it finished.")
     }
+
+    /**
+     * Whether a changed Wi-Fi setting needs this work queued again: always when it's still waiting,
+     * and when it's running over any network and may now only use Wi-Fi.
+     */
+    fun requeue(phase: AudioWork.Phase, wasWifiOnly: Boolean, wifiOnly: Boolean): Boolean = when (phase) {
+        AudioWork.Phase.Queued -> true
+        AudioWork.Phase.Running -> wifiOnly && !wasWifiOnly
+        AudioWork.Phase.Failed, AudioWork.Phase.Ended -> false
+    }
+
+    /** Attempts in a row that saved nothing before a download gives up. */
+    const val MAX_STALLS = 5
 
     /**
      * Percent over the whole book. By bytes when the server gave the sizes, otherwise by files,
@@ -225,13 +239,14 @@ class AudioDownloads @Inject constructor(
 
     /**
      * After the Wi-Fi setting changes: downloads still waiting to start are queued again under the
-     * new rule. Running ones carry on; files already saved are kept either way.
+     * new rule, and so are running ones when only Wi-Fi is allowed from now on. What was already
+     * saved is kept either way.
      */
     suspend fun applyWifiOnly(wifiOnly: Boolean) {
         for (row in dao.incomplete()) {
             val name = name(row.accountId, row.itemId)
-            val latest = workManager.getWorkInfosForUniqueWorkFlow(name).first().lastOrNull() ?: continue
-            if (latest.state != WorkInfo.State.ENQUEUED && latest.state != WorkInfo.State.BLOCKED) continue
+            val latest = workFlow(row.accountId, row.itemId).first() ?: continue
+            if (!AudioDownloadRules.requeue(latest.phase, latest.wifiOnly, wifiOnly)) continue
             workManager.enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE, request(row.accountId, row.itemId, wifiOnly))
         }
     }
@@ -326,7 +341,7 @@ class AudioDownloads @Inject constructor(
                     .setRequiresStorageNotLow(true)
                     .build()
             )
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+            .setBackoffCriteria(BackoffPolicy.LINEAR, 30, TimeUnit.SECONDS)
             .addTag(TAG)
             .addTag(accountTag(accountId))
             .apply { if (wifiOnly) addTag(TAG_WIFI_ONLY) }

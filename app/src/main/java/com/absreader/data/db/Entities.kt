@@ -1,5 +1,6 @@
 package com.absreader.data.db
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 
@@ -175,6 +176,13 @@ data class ListeningEntity(
     val remoteUpdatedAt: Long,
     /** True while a local change hasn't reached the server. */
     val dirty: Boolean,
+    /**
+     * The listening position the server last had, as far as we know. Its record also changes when
+     * the ebook is read, so this tells whether someone listened elsewhere. Null when unknown.
+     */
+    val serverTime: Double? = null,
+    /** Hidden from "Continue listening" on the server. Listening again clears it. */
+    @ColumnInfo(defaultValue = "0") val hidden: Boolean = false,
 ) {
     /** 0..1 over the whole book. */
     val progress: Double get() = if (isFinished) 1.0 else if (duration > 0) (currentTime / duration).coerceIn(0.0, 1.0) else 0.0

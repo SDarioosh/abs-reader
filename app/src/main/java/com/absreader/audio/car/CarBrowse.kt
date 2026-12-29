@@ -148,6 +148,34 @@ data class CarEntry(
     val coverItemId: String? get() = (node as? CarNode.Book)?.itemId
 }
 
+/**
+ * How to list a library's audiobooks. The server mixes ebooks in, and can only filter for books
+ * with one audio file or with several, not for both at once. Pure, for tests.
+ */
+enum class CarScan {
+    /** Everything in the library is an audiobook: page through it as it is. */
+    All,
+    /** All its audiobooks have one file, or all have several: the server's filter pages through them. */
+    Single,
+    Multi,
+    /** Some of each: fetch both and put them together. */
+    Both,
+    /** The server doesn't know the filter: fetch every item and pick. */
+    Everything;
+
+    companion object {
+        /** From how many items the library has, and how many the server says each filter finds. */
+        fun pick(total: Int, single: Int, multi: Int): CarScan = when {
+            total == 0 || single + multi == total -> All
+            // An older server ignores the filter (finding everything twice) or finds nothing by it.
+            single + multi > total || single + multi == 0 -> Everything
+            multi == 0 -> Single
+            single == 0 -> Multi
+            else -> Both
+        }
+    }
+}
+
 /** Builds the car's lists from what the server and the device know. Pure, for tests. */
 object CarTree {
     /** How many entries one request brings from the server; longer lists are split into folders of this size. */
@@ -206,6 +234,29 @@ object CarTree {
     /** The audiobooks among [items], in their order; [empty] when there are none. */
     fun books(items: List<AbsLibraryItem>, downloaded: Set<String> = emptySet(), empty: CarMessage = CarMessage.Empty): List<CarEntry> =
         items.filter(::isAudiobook).distinctBy { it.id }.map { book(it, downloaded) }.ifEmpty { message(empty) }
+
+    /** [items] by title, as the server sorts them. */
+    fun byTitle(items: List<AbsLibraryItem>): List<AbsLibraryItem> =
+        items.filter(::isAudiobook).distinctBy { it.id }.sortedBy { it.media.metadata.title.orEmpty().lowercase() }
+
+    /** The series that hold audiobooks, with only those. */
+    fun audioSeries(series: List<AbsSeries>): List<AbsSeries> =
+        series.map { it.copy(books = it.books.filter(::isAudiobook)) }.filter { it.books.isNotEmpty() }
+
+    /** The authors who have audiobooks among [audiobooks], counting only those. Names may hold commas. */
+    fun audioAuthors(authors: List<AbsAuthor>, audiobooks: List<AbsLibraryItem>): List<AbsAuthor> {
+        val credits = audiobooks.mapNotNull { it.media.metadata.displayAuthor }.map { ", $it, " }
+        return authors.map { a -> a.copy(numBooks = credits.count { ", ${a.name}, " in it }) }.filter { it.numBooks > 0 }
+    }
+
+    /** The first audiobook among [entries], or null. */
+    fun firstBook(entries: List<CarEntry>): String? = entries.firstNotNullOfOrNull { (it.node as? CarNode.Book)?.itemId }
+
+    /** Why a voice search for [query] started nothing, from what the search came back with. */
+    fun searchFailure(found: List<CarEntry>, query: String): String {
+        val reason = (found.firstOrNull()?.node as? CarNode.Message)?.reason
+        return if (reason == null || reason == CarMessage.NoResults) "Couldn't find \u201c$query\u201d in your libraries." else reason.text
+    }
 
     /**
      * A long list as folders of [FOLDER_SIZE] (`1–100`, `101–200`, …). [label] names what is
@@ -267,7 +318,7 @@ object CarTree {
 
     /** The newest audiobooks over every library, at most [RECENT_LIMIT]. */
     fun recentlyAdded(perLibrary: List<List<AbsLibraryItem>>, downloaded: Set<String> = emptySet()): List<CarEntry> =
-        books(perLibrary.flatten().filter(::isAudiobook).sortedByDescending { it.addedAt }.take(RECENT_LIMIT), downloaded)
+        books(perLibrary.flatten().filter(::isAudiobook).distinctBy { it.id }.sortedByDescending { it.addedAt }.take(RECENT_LIMIT), downloaded)
 
     /** Search results over every library, without repeats, at most [SEARCH_LIMIT]. */
     fun searchResults(perLibrary: List<List<AbsLibraryItem>>, downloaded: Set<String> = emptySet()): List<CarEntry> =

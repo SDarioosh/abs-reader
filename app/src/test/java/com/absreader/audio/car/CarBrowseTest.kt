@@ -46,6 +46,43 @@ class CarBrowseTest {
 
     private fun ids(entries: List<CarEntry>) = entries.map { it.id }
 
+    // --- libraries with ebooks too -------------------------------------------------------------
+
+    @Test fun `a library's audiobooks are listed with as few requests as its mix allows`() {
+        assertEquals(CarScan.All, CarScan.pick(total = 0, single = 0, multi = 0))
+        assertEquals(CarScan.All, CarScan.pick(total = 30, single = 10, multi = 20))
+        assertEquals(CarScan.Single, CarScan.pick(total = 30, single = 10, multi = 0))
+        assertEquals(CarScan.Multi, CarScan.pick(total = 30, single = 0, multi = 20))
+        assertEquals(CarScan.Both, CarScan.pick(total = 40, single = 10, multi = 20))
+        // A server that ignores the filter, or finds nothing by it.
+        assertEquals(CarScan.Everything, CarScan.pick(total = 30, single = 30, multi = 30))
+        assertEquals(CarScan.Everything, CarScan.pick(total = 30, single = 0, multi = 0))
+    }
+
+    @Test fun `series and authors with only ebooks are left out`() {
+        val audio = item("Dune")
+        val ebook = item("Emma", tracks = 0, duration = null)
+        val series = CarTree.audioSeries(
+            listOf(
+                com.absreader.sync.abs.AbsSeries(id = "s1", name = "Mixed", books = listOf(audio, ebook)),
+                com.absreader.sync.abs.AbsSeries(id = "s2", name = "Ebooks", books = listOf(ebook)),
+            ),
+        )
+        assertEquals(listOf("Mixed" to 1), series.map { it.name to it.books.size })
+
+        fun author(name: String) = com.absreader.sync.abs.AbsAuthor(id = name, name = name, numBooks = 9)
+        val two = audio.copy(media = audio.media.copy(metadata = audio.media.metadata.copy(authorName = "Ann Lee, King, Jr.")))
+        val authors = CarTree.audioAuthors(listOf(author("Ann Lee"), author("King, Jr."), author("Lee"), author("Austen")), listOf(two))
+        assertEquals(listOf("Ann Lee" to 1, "King, Jr." to 1), authors.map { it.name to it.numBooks })
+    }
+
+    @Test fun `a voice search that fails says why`() {
+        val offline = listOf(CarEntry(CarNode.Message(CarMessage.Offline), "x"))
+        assertEquals(CarMessage.Offline.text, CarTree.searchFailure(offline, "dune"))
+        assertTrue("dune" in CarTree.searchFailure(listOf(CarEntry(CarNode.Message(CarMessage.NoResults), "x")), "dune"))
+        assertTrue("dune" in CarTree.searchFailure(emptyList(), "dune"))
+    }
+
     // --- media ids ---------------------------------------------------------------------------
 
     @Test fun `every node survives a round trip through its media id`() {

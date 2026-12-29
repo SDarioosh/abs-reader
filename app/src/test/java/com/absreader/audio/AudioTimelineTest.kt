@@ -55,6 +55,23 @@ class AudioTimelineTest {
         assertEquals(0.0, timeline.previousChapterStart(1.0), 0.0)
     }
 
+    @Test fun `an end of chapter timer follows a seek past its chapter`() {
+        val timer = AudioSleepTimer.EndOfChapter(120.0)
+        // Within the chapter, or back: still that chapter's end.
+        assertEquals(timer, timer.afterSeek(60.0, timeline))
+        // On to the next chapter, also when landing a hair before it.
+        assertEquals(AudioSleepTimer.EndOfChapter(250.0), timer.afterSeek(120.0, timeline))
+        assertEquals(AudioSleepTimer.EndOfChapter(250.0), timer.afterSeek(119.9, timeline))
+        assertEquals(AudioSleepTimer.Off, AudioSleepTimer.Off.afterSeek(200.0, timeline))
+    }
+
+    @Test fun `a minutes timer holds for time nothing played`() {
+        val timer = AudioSleepTimer.At(endsAtMs = 10_000, lengthMs = 5_000)
+        assertEquals(timer.copy(endsAtMs = 13_000), timer.heldFor(3_000))
+        assertEquals(timer, timer.heldFor(-1))
+        assertEquals(AudioSleepTimer.EndOfChapter(9.0), AudioSleepTimer.EndOfChapter(9.0).heldFor(3_000))
+    }
+
     @Test fun `next goes to the following chapter, and nowhere from the last`() {
         assertEquals(120.0, timeline.nextChapterStart(5.0)!!, 0.0)
         assertNull(timeline.nextChapterStart(300.0))

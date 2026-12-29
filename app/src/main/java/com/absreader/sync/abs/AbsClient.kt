@@ -50,6 +50,10 @@ enum class AbsSort(val key: String) {
 /** Library filters. ABS encodes the value as `group.base64(value)`. */
 sealed class AbsFilter(val group: String, val value: String) {
     data object HasEbook : AbsFilter("ebooks", "ebook")
+    /** Audiobooks in one file. */
+    data object SingleTrack : AbsFilter("tracks", "single")
+    /** Audiobooks in several files. */
+    data object MultiTrack : AbsFilter("tracks", "multi")
     class Series(id: String) : AbsFilter("series", id)
     class Author(id: String) : AbsFilter("authors", id)
 

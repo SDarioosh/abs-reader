@@ -198,7 +198,26 @@ class MigrationTest {
         }
     }
 
+    @Test fun `v9 to v10 keeps listening positions and adds what the server had`() {
+        helper.createDatabase(DB10, 9).use { db ->
+            db.execSQL(
+                """INSERT INTO listening (accountId, itemId, currentTime, duration, isFinished, localUpdatedAt, remoteUpdatedAt, dirty)
+                   VALUES ('a', 'i', 61.5, 3600, 0, 1, 2, 1)"""
+            )
+        }
+        helper.runMigrationsAndValidate(DB10, 10, true).use { db ->
+            db.query("SELECT currentTime, dirty, serverTime, hidden FROM listening").use { c ->
+                c.moveToFirst()
+                assertEquals(61.5, c.getDouble(0), 0.0)
+                assertEquals(1, c.getInt(1))
+                assertTrue(c.isNull(2))
+                assertEquals(0, c.getInt(3))
+            }
+        }
+    }
+
     private companion object {
+        const val DB10 = "migration-test-10"
         const val DB9 = "migration-test-9"
         const val DB8 = "migration-test-8"
         const val DB7 = "migration-test-7"

@@ -78,6 +78,17 @@ sealed interface AudioSleepTimer {
     /** [endsAt] is the chapter's end in book seconds. */
     data class EndOfChapter(val endsAt: Double) : AudioSleepTimer
 
+    /** The timer after [ms] in which nothing played: a minutes timer only counts listening. */
+    fun heldFor(ms: Long): AudioSleepTimer = if (this is At && ms > 0) copy(endsAtMs = endsAtMs + ms) else this
+
+    /** The timer after moving to [seconds]: past its chapter, it's for the end of the chapter there. */
+    fun afterSeek(seconds: Double, timeline: AudioTimeline): AudioSleepTimer {
+        if (this !is EndOfChapter || !due(0, seconds)) return this
+        // Half a second on, in case the seek landed just short of the next chapter.
+        val end = timeline.chapterEnd(seconds + 0.5)
+        return if (end > endsAt) EndOfChapter(end) else this
+    }
+
     /** Whether playback should stop now. */
     fun due(nowMs: Long, positionSeconds: Double): Boolean = when (this) {
         Off -> false

@@ -209,7 +209,7 @@ fun MarkUnreadDialog(title: String, onConfirm: () -> Unit, onDismiss: () -> Unit
         title = { Text("Mark as unread?") },
         text = {
             Text(
-                "Your reading position in \"$title\" will be cleared on this device and on your " +
+                "Your reading and listening positions in \"$title\" will be cleared on this device and on your " +
                     "Audiobookshelf server. Highlights and bookmarks are kept."
             )
         },
