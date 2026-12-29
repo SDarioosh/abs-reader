@@ -591,6 +591,12 @@ private fun DetailContent(
         val hasAudio = state.hasAudio || audioDownload != com.absreader.download.AudioDownloadState.None
         if (hasAudio) {
             val listening by viewModel.listening.collectAsStateWithLifecycle()
+            // Android 13+ hides the download's progress notification (and its Pause button) until
+            // the app may post notifications. The download runs either way.
+            val context = androidx.compose.ui.platform.LocalContext.current
+            val notifications = androidx.activity.compose.rememberLauncherForActivityResult(
+                androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+            ) {}
             ListenButton(
                 listening,
                 audioDownload,
@@ -598,7 +604,15 @@ private fun DetailContent(
                     viewModel.listen()
                     onListen()
                 },
-                onDownload = viewModel::downloadAudio,
+                onDownload = {
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+                        androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) !=
+                        android.content.pm.PackageManager.PERMISSION_GRANTED
+                    ) {
+                        notifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                    viewModel.downloadAudio()
+                },
                 onCancel = viewModel::cancelAudioDownload,
                 onDelete = viewModel::deleteAudioDownload,
             )

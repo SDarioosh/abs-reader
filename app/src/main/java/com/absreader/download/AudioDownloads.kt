@@ -110,13 +110,13 @@ internal object AudioDownloadRules {
     fun files(accountId: String, item: AbsLibraryItem): List<AudioFileEntity> {
         var offset = 0.0
         return item.media.tracks
-            .filter { !it.ino.isNullOrBlank() }
-            .sortedWith(compareBy<AbsAudioTrack> { it.index }.thenBy { it.startOffset })
-            .mapIndexed { position, track ->
+            .mapNotNull { track -> ino(track)?.let { track to it } }
+            .sortedWith(compareBy<Pair<AbsAudioTrack, String>> { it.first.index }.thenBy { it.first.startOffset })
+            .mapIndexed { position, (track, ino) ->
                 AudioFileEntity(
                     accountId = accountId,
                     itemId = item.id,
-                    ino = track.ino!!,
+                    ino = ino,
                     position = position,
                     startOffset = offset,
                     duration = track.duration,
@@ -127,6 +127,14 @@ internal object AudioDownloadRules {
                 ).also { offset += track.duration }
             }
     }
+
+    /**
+     * The track's file id. Servers before 2.17 don't send it with the track, only in its URL
+     * (`/api/items/:id/file/:ino`); a transcoded stream (`/hls/…`) has none.
+     */
+    fun ino(track: AbsAudioTrack): String? =
+        track.ino?.takeIf { it.isNotBlank() }
+            ?: Regex("^/api/items/[^/]+/file/([^/?#]+)$").find(track.contentUrl.substringBefore('?'))?.groupValues?.get(1)
 
     /** `003.mp3`: numbered so names never clash, with the extension the player recognizes. */
     fun fileName(position: Int, track: AbsAudioTrack): String =
@@ -154,6 +162,20 @@ internal object AudioDownloadRules {
     /** The server's length, or the end of the last file. */
     fun duration(item: AbsLibraryItem, files: List<AudioFileEntity>): Double =
         item.media.duration?.takeIf { it > 0 } ?: files.lastOrNull()?.let { it.startOffset + it.duration } ?: 0.0
+
+    /**
+     * The whole file's size as a download response states it: a range answer (206) in its
+     * `Content-Range` (`bytes 100-999/1000`), a full answer in its length. -1 when it doesn't say.
+     */
+    fun responseSize(code: Int, contentRange: String?, contentLength: Long): Long =
+        if (code == 206) {
+            contentRange?.substringAfterLast('/', "")?.trim()?.toLongOrNull() ?: -1L
+        } else {
+            contentLength.takeIf { it >= 0 } ?: -1L
+        }
+
+    /** Whether the server's file is no longer the size the download was planned with. */
+    fun sizeChanged(expected: Long, actual: Long): Boolean = expected > 0 && actual >= 0 && actual != expected
 
     /** Characters an item id may keep in a folder name. */
     fun folderName(itemId: String): String = itemId.replace(Regex("[^A-Za-z0-9_-]"), "_")

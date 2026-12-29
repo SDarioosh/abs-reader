@@ -206,6 +206,17 @@ class ProgressRepositoryTest {
         assertFalse(db.listeningDao().get(a, "audio")!!.dirty)
     }
 
+    @Test fun `a listening save that lands after signing out leaves nothing to push on the next sign-in`() = runTest {
+        val a = account("one.test")
+        db.accountDao().deleteAccountAndData(a)
+        listening.save(a, "audio", currentTime = 1_800.0, duration = 36_000.0, finished = false, onServer = false)
+        assertEquals(null, db.listeningDao().get(a, "audio"))
+        // Signed in again later: the old position isn't sent over what was listened since.
+        account("one.test")
+        listening.pushDirty()
+        assertTrue(requests.none { "/api/me/progress/audio" in it })
+    }
+
     @Test fun `a position the session already saved isn't pushed again`() = runTest {
         val a = account("one.test")
         listening.save(a, "audio", currentTime = 90.0, duration = 36_000.0, finished = false, onServer = true)
