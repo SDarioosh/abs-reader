@@ -1,0 +1,4 @@
+• Listen to your audiobooks: stream or download them, with chapters, speed, bookmarks and a sleep timer.
+• Your listening position syncs with Audiobookshelf, and with Hardcover shortly after you pause.
+• Controls in the notification, on the lock screen, in a home-screen widget and in Android Auto.
+• "Mark as not finished" returns a book to where you were instead of 100%.
