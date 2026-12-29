@@ -99,13 +99,15 @@ class ListeningRepository @Inject constructor(
 
     /**
      * Called by the player: while [itemId] plays here, positions from other devices (or the echo of
-     * this device's own syncs) don't replace it; the player's next save wins. Null when nothing plays.
+     * this device's own syncs) don't replace it; the player's next save wins. Trackers aren't told
+     * about it either until it stops. Null when nothing plays.
      */
     fun setPlaying(accountId: String, itemId: String?) {
         playing = itemId?.let { accountId to it }
     }
 
-    private fun isPlaying(accountId: String, itemId: String) = playing == (accountId to itemId)
+    /** Whether this device is playing [itemId] now; stalls to buffer or for a call still count. */
+    fun isPlaying(accountId: String, itemId: String) = playing == (accountId to itemId)
 
     fun observe(accountId: String, itemId: String): Flow<ListeningEntity?> = dao.observe(accountId, itemId)
 
@@ -113,7 +115,8 @@ class ListeningRepository @Inject constructor(
 
     /**
      * Records the position. [onServer] is true when a session sync just saved it there, so nothing
-     * is left to push; otherwise a push is scheduled. Hardcover is updated on its own schedule.
+     * is left to push; otherwise a push is scheduled. Hardcover isn't updated by the saves made while
+     * the book plays, only by the one made when it's paused, closed or finished ([setPlaying]).
      */
     suspend fun save(accountId: String, itemId: String, currentTime: Double, duration: Double, finished: Boolean, onServer: Boolean) {
         // A save that lands after the account signed out would leave a row that its next sign-in
@@ -136,7 +139,7 @@ class ListeningRepository @Inject constructor(
             )
         }
         if (!onServer) scheduler.schedulePush()
-        trackerSync.schedule()
+        if (!isPlaying(accountId, itemId)) trackerSync.schedule()
     }
 
     /** Takes the server's position when it's newer. Returns true if it replaced ours. */

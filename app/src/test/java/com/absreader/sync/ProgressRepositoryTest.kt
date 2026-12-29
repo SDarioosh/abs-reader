@@ -217,6 +217,23 @@ class ProgressRepositoryTest {
         assertTrue(requests.none { "/api/me/progress/audio" in it })
     }
 
+    @Test fun `saves made while listening don't schedule a tracker sync until it's paused`() = runTest {
+        val a = account("one.test")
+        val work = WorkManager.getInstance(context)
+        fun scheduled() = work.getWorkInfosForUniqueWork("tracker-sync").get().any { !it.state.isFinished }
+        work.cancelUniqueWork("tracker-sync").result.get()
+
+        listening.setPlaying(a, "audio")
+        listening.save(a, "audio", currentTime = 15.0, duration = 36_000.0, finished = false, onServer = true)
+        listening.save(a, "audio", currentTime = 30.0, duration = 36_000.0, finished = false, onServer = true)
+        assertEquals(30.0, db.listeningDao().get(a, "audio")!!.currentTime, 0.0)
+        assertFalse(scheduled())
+
+        listening.setPlaying(a, null)
+        listening.save(a, "audio", currentTime = 31.0, duration = 36_000.0, finished = false, onServer = true)
+        assertTrue(scheduled())
+    }
+
     @Test fun `a position the session already saved isn't pushed again`() = runTest {
         val a = account("one.test")
         listening.save(a, "audio", currentTime = 90.0, duration = 36_000.0, finished = false, onServer = true)

@@ -1,5 +1,6 @@
 package com.absreader.trackers
 
+import com.absreader.audio.ListeningRepository
 import com.absreader.data.db.BookDao
 import com.absreader.data.db.ListeningDao
 import com.absreader.data.db.ListeningEntity
@@ -39,6 +40,8 @@ class TrackerRepository internal constructor(
     private val journalSpacingMs: Long = 1_100,
     /** Audiobook positions; null in tests that only exercise reading progress. */
     private val listening: ListeningDao? = null,
+    /** Whether an audiobook (account id, item id) is playing on this device right now. */
+    private val isPlaying: (String, String) -> Boolean = { _, _ -> false },
 ) {
     @Inject constructor(
         hardcover: HardcoverTracker,
@@ -50,7 +53,11 @@ class TrackerRepository internal constructor(
         hardcoverService: HardcoverService,
         annotations: AnnotationDao,
         listening: ListeningDao,
-    ) : this(listOf(hardcover), links, books, progress, credentials, scheduler, hardcoverService, annotations, listening = listening)
+        listeningRepository: ListeningRepository,
+    ) : this(
+        listOf(hardcover), links, books, progress, credentials, scheduler, hardcoverService, annotations,
+        listening = listening, isPlaying = listeningRepository::isPlaying,
+    )
 
     fun observeLink(accountId: String, itemId: String, tracker: TrackerId): Flow<TrackerLinkEntity?> =
         links.observe(accountId, itemId).map { list -> list.firstOrNull { it.tracker == tracker.name } }
@@ -167,8 +174,9 @@ class TrackerRepository internal constructor(
     }
 
     /**
-     * Pushes every enabled link whose progress moved. Returns true if something should be retried
-     * later (network or rate limit).
+     * Pushes every enabled link whose progress moved. An audiobook playing right now waits until it's
+     * paused or closed, whatever this sync is for, unless [force] (the user asked). Returns true if
+     * something should be retried later (network or rate limit).
      */
     suspend fun pushAll(force: Boolean = false): Boolean {
         var retry = false
@@ -179,6 +187,7 @@ class TrackerRepository internal constructor(
             progress.get(link.accountId, link.itemId)?.let { p ->
                 if (pushReading(tracker, link, p, force)) retry = true
             }
+            if (!force && isPlaying(link.accountId, link.itemId)) continue
             // Read again: the reading push may have changed the link.
             val current = links.get(link.accountId, link.itemId, link.tracker) ?: continue
             listening?.get(link.accountId, link.itemId)?.let { l ->

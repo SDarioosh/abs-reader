@@ -92,6 +92,7 @@ class HardcoverSyncTest {
         repo = TrackerRepository(
             listOf(tracker), db.trackerLinkDao(), db.bookDao(), db.progressDao(), credentials, scheduler,
             service, db.annotationDao(), journalSpacingMs = 0, listening = db.listeningDao(),
+            isPlaying = { _, itemId -> itemId == playing },
         )
         annotations = AnnotationRepository(db.annotationDao(), credentials, scheduler)
     }
@@ -105,6 +106,9 @@ class HardcoverSyncTest {
         }
         db.close()
     }
+
+    /** The item playing on this device, if any. */
+    private var playing: String? = null
 
     private suspend fun connect() =
         credentials.setHardcover(OAuthTokens("token", null, expiresAt = Long.MAX_VALUE, userId = 7, username = "me", apiToken = true))
@@ -391,6 +395,43 @@ class HardcoverSyncTest {
         repo.pushAll()
         assertEquals("300", calls("update_user_book_read(").single().second["o"]!!.jsonObject["progress_pages"]!!.jsonPrimitive.content)
         assertEquals("Reading", db.trackerLinkDao().get("a", "item", "Hardcover")!!.lastPushedStatus)
+    }
+
+    @Test fun `listening waits until the book is paused while reading still syncs`() = runTest {
+        connect()
+        linkBook()
+        db.trackerLinkDao().upsert(db.trackerLinkDao().get("a", "item", "Hardcover")!!.copy(audioEditionId = "300", audioSeconds = 36_000))
+        db.progressDao().upsert(ProgressEntity("a", "item", null, 0.5, null, false, 1, 0, dirty = false))
+        db.listeningDao().upsert(ListeningEntity("a", "item", 9_000.0, 36_000.0, false, 1, 1, dirty = false))
+        answers += "user_books(where" to """{"data":{"user_books":[{"id":5,"status_id":2,"user_book_reads":[{"id":9,"progress_pages":100,"edition":{"id":200,"pages":600,"reading_format_id":1}}]}]}}"""
+        answers += "update_user_book_read(" to """{"data":{"update_user_book_read":{"id":9,"error":null}}}"""
+        answers += "insert_user_book_read(" to """{"data":{"insert_user_book_read":{"id":10,"error":null}}}"""
+
+        playing = "item"
+        repo.pushAll()
+        assertEquals("300", calls("update_user_book_read(").single().second["o"]!!.jsonObject["progress_pages"]!!.jsonPrimitive.content)
+        assertTrue(calls("insert_user_book_read(").isEmpty())
+
+        // Syncing again while it still plays asks Hardcover nothing.
+        val before = requests.size
+        repo.pushAll()
+        assertEquals(before, requests.size)
+
+        playing = null
+        repo.pushAll()
+        assertEquals("9000", calls("insert_user_book_read(").single().second["o"]!!.jsonObject["progress_seconds"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun `sync now sends listening even while the book plays`() = runTest {
+        connect()
+        linkBook()
+        db.trackerLinkDao().upsert(db.trackerLinkDao().get("a", "item", "Hardcover")!!.copy(audioEditionId = "300", audioSeconds = 36_000))
+        db.listeningDao().upsert(ListeningEntity("a", "item", 9_000.0, 36_000.0, false, 1, 1, dirty = false))
+        answers += "user_books(where" to """{"data":{"user_books":[{"id":5,"status_id":2,"user_book_reads":[]}]}}"""
+        answers += "insert_user_book_read(" to """{"data":{"insert_user_book_read":{"id":10,"error":null}}}"""
+        playing = "item"
+        repo.pushAll(force = true)
+        assertEquals(1, calls("insert_user_book_read(").size)
     }
 
     // --- Regressions found reviewing PR 18 -------------------------------------------------------

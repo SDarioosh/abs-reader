@@ -614,7 +614,9 @@ class AudioPlayerController @Inject constructor(
     private fun onRemoteChange(change: RemoteListeningChange) {
         val current = loaded ?: return
         if (current.account.id != change.accountId || current.itemId != change.itemId) return
-        if (current.player.playWhenReady || openJob?.isActive == true) return
+        // After an error the player still means to play, but it has stopped: it follows as when paused.
+        val stopped = !current.player.playWhenReady || current.player.playbackState == Player.STATE_IDLE
+        if (!stopped || openJob?.isActive == true) return
         val since = SystemClock.elapsedRealtime() - current.lastLocalChangeAt
         when (RemotePickup.decide(change.finished, since, abs(change.currentTime - position()))) {
             RemotePickup.Action.None -> Unit
@@ -730,6 +732,8 @@ class AudioPlayerController @Inject constructor(
             if (loaded !== current) return
             val now = SystemClock.elapsedRealtime()
             if (isPlaying) {
+                // Also after an error or the end, when play-when-ready was on all along.
+                listening.setPlaying(current.account.id, current.itemId)
                 current.playingSince = now
                 current.lastSyncAt = now
                 _state.update { it.copy(error = null) }
@@ -746,6 +750,8 @@ class AudioPlayerController @Inject constructor(
             if (loaded !== current) return
             _state.update { it.copy(buffering = playbackState == Player.STATE_BUFFERING) }
             if (playbackState == Player.STATE_ENDED) {
+                // Before the save, so it reaches Hardcover.
+                listening.setPlaying(current.account.id, null)
                 _state.update { it.copy(finished = true, playing = false, position = current.timeline.duration) }
                 main.launch { sync(current, finished = true) }
             }
@@ -753,6 +759,7 @@ class AudioPlayerController @Inject constructor(
 
         override fun onPlayerError(error: PlaybackException) {
             if (loaded !== current) return
+            listening.setPlaying(current.account.id, null)
             _state.update { it.copy(playing = false, error = playbackError(error)) }
             main.launch { sync(current, finished = false) }
         }
