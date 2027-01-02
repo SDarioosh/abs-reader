@@ -59,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -172,6 +173,8 @@ fun ReaderOverlay(
             val chromeColor = MaterialTheme.colorScheme.surfaceContainer
             val bookmarked = viewModel.bookmarkAt(locator) != null
             val isEpub = session.format == BookFormat.Epub
+            // Search moves into the menu on phones, to leave room for the title.
+            val narrow = LocalConfiguration.current.screenWidthDp < 600
 
             Box(Modifier.fillMaxSize()) {
                 AnimatedVisibility(
@@ -192,7 +195,7 @@ fun ReaderOverlay(
                             },
                             navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Close book") } },
                             actions = {
-                                if (isEpub) IconButton(onClick = { viewModel.openSearch() }) { Icon(Icons.Filled.Search, "Search in book") }
+                                if (isEpub && !narrow) IconButton(onClick = { viewModel.openSearch() }) { Icon(Icons.Filled.Search, "Search in book") }
                                 IconButton(onClick = { locator?.let(viewModel::toggleBookmark) }) {
                                     Icon(
                                         if (bookmarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
@@ -203,6 +206,9 @@ fun ReaderOverlay(
                                 if (isEpub) IconButton(onClick = { showSettings = true }) { Icon(Icons.Filled.TextFields, "Reading settings") }
                                 IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
                                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                    if (isEpub && narrow) {
+                                        DropdownMenuItem(text = { Text("Search in book") }, onClick = { menu = false; viewModel.openSearch() })
+                                    }
                                     DropdownMenuItem(text = { Text("Mark as finished") }, onClick = {
                                         menu = false; viewModel.setFinished(true); onHideChrome()
                                     })
