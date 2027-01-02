@@ -1,6 +1,7 @@
 package com.absreader.feature.login
 
 import com.absreader.ui.components.LoadingIndicator
+import com.absreader.ui.components.readableWidth
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -195,7 +196,9 @@ fun LoginScreen(
                 .padding(padding)
                 .imePadding()
                 .verticalScroll(rememberScrollState())
-                .padding(24.dp),
+                .readableWidth(480.dp)
+                // Lines up with the title above.
+                .padding(horizontal = 16.dp, vertical = 24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(
