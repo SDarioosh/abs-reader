@@ -152,8 +152,10 @@ fun LibraryScreen(
                             actionLabel = "Sign in again",
                             onAction = { viewModel.activeAccountId()?.let(onSignInAgain) },
                         )
-                    state.error != null && books.isEmpty() ->
+                    state.error != null && books.isEmpty() -> {
+                        RetryWhenOnline(viewModel::refresh)
                         MessageState(state.error!!, actionLabel = "Try again", onAction = viewModel::refresh)
+                    }
                     state.loading && books.isEmpty() && state.series.isEmpty() && state.authors.isEmpty() ->
                         LoadingState()
                     mode == LibraryMode.Books && books.isEmpty() && continueReading.isEmpty() && continueListening.isEmpty() ->
