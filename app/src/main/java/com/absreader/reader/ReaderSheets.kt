@@ -72,6 +72,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -263,6 +264,7 @@ fun SearchSheet(
 ) {
     var query by rememberSaveable { mutableStateOf(state.query) }
     val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(Unit) { if (state.query.isEmpty()) focus.requestFocus() }
     Column(Modifier.fillMaxHeight(0.92f)) {
         OutlinedTextField(
@@ -275,7 +277,7 @@ fun SearchSheet(
             },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { onSearch(query) }),
+            keyboardActions = KeyboardActions(onSearch = { keyboard?.hide(); onSearch(query) }),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
