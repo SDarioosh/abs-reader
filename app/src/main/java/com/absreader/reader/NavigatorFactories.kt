@@ -93,7 +93,7 @@ object NavigatorFactories {
                 initialLocator = initialLocator,
                 initialPreferences = settings.toEpubPreferences(eink),
                 configuration = EpubNavigatorFragment.Configuration(
-                    readiumCssRsProperties = settings.pageLayout.toRsProperties(),
+                    readiumCssRsProperties = settings.pageLayout(context.resources.configuration).toRsProperties(),
                 ).apply {
                     selectionActionModeCallback = selectionCallback
                 },

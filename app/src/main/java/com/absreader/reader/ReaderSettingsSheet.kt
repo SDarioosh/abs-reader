@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -121,6 +122,15 @@ fun ReaderSettingsSheet(settings: ReaderSettings, update: ((ReaderSettings) -> R
             ChoiceRow(ReaderLineWidth.entries, settings.lineWidth, { it.name }) { w -> update { it.copy(lineWidth = w) } }
             Label("Columns")
             ChoiceRow(ReaderColumns.entries, settings.columns, { it.name }) { c -> update { it.copy(columns = c) } }
+            val window = LocalConfiguration.current
+            if (settings.columns == ReaderColumns.Two && !fitsTwoColumns(window.screenWidthDp, window.screenHeightDp)) {
+                Text(
+                    "This screen is too narrow for two columns. Turn it sideways or unfold it to see them.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 8.dp),
+                )
+            }
         }
         SliderRow("Margins", settings.pageMargins.toFloat(), 0f..3f, "${"%.1f".format(settings.pageMargins)}×") { v ->
             update { it.copy(pageMargins = (v * 10).roundToInt() / 10.0) }

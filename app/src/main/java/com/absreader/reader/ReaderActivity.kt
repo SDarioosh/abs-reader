@@ -126,7 +126,7 @@ class ReaderActivity : AppCompatActivity() {
             }
             supportFragmentManager.fragmentFactory =
                 NavigatorFactories.fragmentFactory(this, existing, settings, selectionMenu, eink = eink, onReady = ::onNavigatorReady)
-            navigatorLayout = settings.pageLayout
+            navigatorLayout = settings.pageLayout(resources.configuration)
             super.onCreate(savedInstanceState)
             chromeVisible = savedInstanceState.getBoolean(STATE_CHROME)
         } else {
@@ -212,7 +212,7 @@ class ReaderActivity : AppCompatActivity() {
         supportFragmentManager.commitNow {
             add(R.id.reader_container, NavigatorFactories.fragmentClass(session.format), Bundle(), NavigatorFactories.TAG)
         }
-        navigatorLayout = settings.pageLayout
+        navigatorLayout = settings.pageLayout(resources.configuration)
     }
 
     /** Only reflowable EPUBs load their pages this way; other books can be used at once. */
@@ -511,7 +511,7 @@ class ReaderActivity : AppCompatActivity() {
 
     private fun applySettings(settings: ReaderSettings) {
         val session = (viewModel.state.value as? ReaderState.Ready)?.session
-        if (session?.format == BookFormat.Epub && navigator != null && settings.pageLayout != navigatorLayout) {
+        if (session?.format == BookFormat.Epub && navigator != null && settings.pageLayout(resources.configuration) != navigatorLayout) {
             rebuildNavigator(session, settings) // applies the rest of the settings once attached
             return
         }
