@@ -3,19 +3,24 @@ package com.absreader.feature.player
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
@@ -184,12 +189,7 @@ fun PlayerScreen(itemId: String, onBack: () -> Unit, viewModel: PlayerViewModel 
             )
         },
     ) { padding ->
-        Column(
-            Modifier.fillMaxSize().padding(padding).padding(horizontal = 24.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            BookCover(state.coverUrl, state.title ?: "", Modifier.width(300.dp), square = true)
+        val details: @Composable () -> Unit = {
             Text(
                 state.title ?: "",
                 style = MaterialTheme.typography.titleLarge,
@@ -217,6 +217,36 @@ fun PlayerScreen(itemId: String, onBack: () -> Unit, viewModel: PlayerViewModel 
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
+            }
+        }
+        BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
+            // A phone or small tablet on its side is too short for the cover above the controls.
+            if (maxHeight < 600.dp && maxWidth >= 600.dp) {
+                Row(
+                    Modifier.fillMaxSize().padding(horizontal = 24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(24.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.weight(2f).fillMaxHeight().padding(bottom = 8.dp), contentAlignment = Alignment.Center) {
+                        BookCover(
+                            state.coverUrl, state.title ?: "", Modifier.sizeIn(maxWidth = 300.dp, maxHeight = 300.dp), square = true,
+                        )
+                    }
+                    Column(
+                        Modifier.weight(3f).verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) { details() }
+                }
+            } else {
+                Column(
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    BookCover(state.coverUrl, state.title ?: "", Modifier.width(300.dp), square = true)
+                    details()
+                }
             }
         }
     }
