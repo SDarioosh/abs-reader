@@ -3,6 +3,7 @@ package com.absreader.feature.detail
 import com.absreader.ui.components.LoadingIndicator
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -36,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.text.HtmlCompat
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -54,6 +56,7 @@ import com.absreader.sync.abs.AbsLibraryItem
 import com.absreader.ui.components.BookCover
 import com.absreader.ui.components.LoadingState
 import com.absreader.ui.components.MessageState
+import com.absreader.ui.components.readableWidth
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -562,11 +565,12 @@ private fun DetailContent(
         modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
+            .readableWidth()
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            BookCover(state.coverUrl, state.title, Modifier.width(140.dp), square = state.squareCover)
+            BookCover(state.coverUrl, state.title, Modifier.width(140.dp), square = state.squareCover, fit = state.squareCover && !state.hasAudio)
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(state.title, style = MaterialTheme.typography.headlineSmall)
                 metadata?.subtitle?.let { Text(it, style = MaterialTheme.typography.titleSmall) }
@@ -645,9 +649,10 @@ private fun DetailContent(
         val authors = metadata?.authors.orEmpty().filter { it.id != null }
         val series = metadata?.series.orEmpty().filter { it.id != null }
         if (authors.isNotEmpty() || series.isNotEmpty()) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                authors.forEach { a -> AssistChip(onClick = { openFiltered("author", a.id!!, a.name, state.item?.libraryId ?: state.cached?.libraryId) }, label = { Text(a.name) }) }
-                series.forEach { s -> AssistChip(onClick = { openFiltered("series", s.id!!, s.name, state.item?.libraryId ?: state.cached?.libraryId) }, label = { Text(s.name) }) }
+            // Chips keep 48 dp of touch height, so the rows are already spaced.
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                authors.forEach { a -> AssistChip(onClick = { openFiltered("author", a.id!!, a.name, state.item?.libraryId ?: state.cached?.libraryId) }, label = { Text(a.name, maxLines = 1, overflow = TextOverflow.Ellipsis) }) }
+                series.forEach { s -> AssistChip(onClick = { openFiltered("series", s.id!!, s.name, state.item?.libraryId ?: state.cached?.libraryId) }, label = { Text(s.name, maxLines = 1, overflow = TextOverflow.Ellipsis) }) }
             }
         }
 
@@ -768,7 +773,13 @@ private fun ReadButtons(state: BookDetailState, viewModel: BookDetailViewModel) 
                 val percent = (d as? DownloadState.Running)?.percent ?: -1
                 Button(onClick = {}, enabled = false) {
                     LoadingIndicator(small = 18.dp)
-                    Text(if (percent >= 0) "  Downloading $percent%" else "  Downloading…")
+                    Text(
+                        when {
+                            d == DownloadState.Queued -> "  Waiting…"
+                            percent >= 0 -> "  Downloading $percent%"
+                            else -> "  Downloading…"
+                        },
+                    )
                 }
                 OutlinedButton(onClick = viewModel::cancelDownload) { Text("Cancel") }
             }
@@ -787,5 +798,8 @@ private fun ReadButtons(state: BookDetailState, viewModel: BookDetailViewModel) 
                 }
             }
         }
+    }
+    if (state.download == DownloadState.Queued) {
+        Text("Waiting for a connection.", style = MaterialTheme.typography.bodySmall)
     }
 }

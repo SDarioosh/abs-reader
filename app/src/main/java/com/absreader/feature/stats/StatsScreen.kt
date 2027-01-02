@@ -45,6 +45,7 @@ import com.absreader.data.db.ReadingSessionDao
 import com.absreader.stats.ReadingStats
 import com.absreader.stats.ReadingStatsCalculator
 import com.absreader.stats.ReadingStatsCalculator.formatDuration
+import com.absreader.ui.components.readableWidth
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.SharingStarted
@@ -168,6 +169,7 @@ fun StatsScreen(
                 .fillMaxSize()
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
+                .readableWidth()
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {

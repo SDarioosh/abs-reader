@@ -6,10 +6,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -35,14 +41,19 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -50,6 +61,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.absreader.sync.abs.AbsSort
 import com.absreader.ui.components.BookGrid
 import com.absreader.ui.components.BookTile
+import com.absreader.ui.components.CollapsingHeader
+import com.absreader.ui.components.CollapsingHeaderState
 import com.absreader.ui.components.LoadingState
 import com.absreader.ui.components.MessageState
 
@@ -70,42 +83,62 @@ fun LibraryScreen(
     val continueReading by viewModel.continueReading.collectAsStateWithLifecycle()
     val continueListening by viewModel.continueListening.collectAsStateWithLifecycle()
 
-    Scaffold(
-        modifier = modifier,
-        topBar = {
-            TopAppBar(
-                title = { LibraryPicker(state, viewModel::selectLibrary) },
-                actions = { if (state.mode == LibraryMode.Books) SortMenu(state.sort, state.descending, viewModel::setSort) },
-            )
-        },
-    ) { padding ->
-        Column(Modifier.padding(top = padding.calculateTopPadding()).fillMaxSize()) {
-            OutlinedTextField(
-                value = state.query,
-                onValueChange = viewModel::setQuery,
-                placeholder = { Text("Search titles, authors, series") },
-                leadingIcon = { Icon(Icons.Filled.Search, null) },
-                trailingIcon = {
-                    if (state.query.isNotEmpty()) {
-                        IconButton(onClick = { viewModel.setQuery("") }) { Icon(Icons.Filled.Clear, "Clear search") }
-                    }
-                },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp),
-            )
-            if (state.query.isBlank()) {
-                PrimaryTabRow(selectedTabIndex = state.mode.ordinal) {
-                    LibraryMode.entries.forEach { mode ->
-                        Tab(
-                            selected = state.mode == mode,
-                            onClick = { viewModel.setMode(mode) },
-                            text = { Text(mode.name) },
-                        )
-                    }
+    // On a phone held sideways the title, search and tabs would leave no room for books, so they scroll away.
+    val short = LocalConfiguration.current.screenHeightDp < 480
+    val header = remember { CollapsingHeaderState() }
+    LaunchedEffect(state.mode, state.query, state.error, state.libraryId) { header.expand() }
+
+    val searchAndTabs: @Composable () -> Unit = {
+        OutlinedTextField(
+            value = state.query,
+            onValueChange = viewModel::setQuery,
+            placeholder = { Text("Search titles, authors, series") },
+            leadingIcon = { Icon(Icons.Filled.Search, null) },
+            trailingIcon = {
+                if (state.query.isNotEmpty()) {
+                    IconButton(onClick = { viewModel.setQuery("") }) { Icon(Icons.Filled.Clear, "Clear search") }
+                }
+            },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp),
+        )
+        if (state.query.isBlank()) {
+            PrimaryTabRow(selectedTabIndex = state.mode.ordinal) {
+                LibraryMode.entries.forEach { mode ->
+                    Tab(
+                        selected = state.mode == mode,
+                        onClick = { viewModel.setMode(mode) },
+                        text = { Text(mode.name) },
+                    )
                 }
             }
+        }
+    }
+
+    Scaffold(
+        modifier = if (short) modifier.nestedScroll(header) else modifier,
+        topBar = {
+            val title: @Composable () -> Unit = { LibraryPicker(state, viewModel::selectLibrary) }
+            val actions: @Composable RowScope.() -> Unit = {
+                if (state.mode == LibraryMode.Books) SortMenu(state.sort, state.descending, viewModel::setSort)
+            }
+            if (short) {
+                CollapsingHeader(header) {
+                    TopAppBar(title = title, actions = actions, windowInsets = TopAppBarDefaults.windowInsets.only(WindowInsetsSides.Horizontal))
+                    Column(Modifier.windowInsetsPadding(TopAppBarDefaults.windowInsets.only(WindowInsetsSides.Horizontal))) { searchAndTabs() }
+                }
+            } else {
+                TopAppBar(title = title, actions = actions)
+            }
+        },
+    ) { padding ->
+        // The sides too: in landscape the camera cutout can be on either of them.
+        val direction = LocalLayoutDirection.current
+        val sides = PaddingValues(start = padding.calculateStartPadding(direction), end = padding.calculateEndPadding(direction))
+        Column(Modifier.padding(top = padding.calculateTopPadding()).padding(sides).fillMaxSize()) {
+            if (!short) searchAndTabs()
             PullToRefreshBox(
                 isRefreshing = state.loading && (books.isNotEmpty() || state.series.isNotEmpty()),
                 onRefresh = viewModel::refresh,
@@ -119,8 +152,10 @@ fun LibraryScreen(
                             actionLabel = "Sign in again",
                             onAction = { viewModel.activeAccountId()?.let(onSignInAgain) },
                         )
-                    state.error != null && books.isEmpty() ->
+                    state.error != null && books.isEmpty() -> {
+                        RetryWhenOnline(viewModel::refresh)
                         MessageState(state.error!!, actionLabel = "Try again", onAction = viewModel::refresh)
+                    }
                     state.loading && books.isEmpty() && state.series.isEmpty() && state.authors.isEmpty() ->
                         LoadingState()
                     mode == LibraryMode.Books && books.isEmpty() && continueReading.isEmpty() && continueListening.isEmpty() ->

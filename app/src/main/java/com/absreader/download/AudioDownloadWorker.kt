@@ -233,7 +233,7 @@ class AudioDownloadWorker @AssistedInject constructor(
                     response.code == 416 -> {
                         // The range is past the end: start this file over next time.
                         part.delete()
-                        throw AbsException.Network(IOException("The download has to start over."))
+                        throw AbsException.Network(IOException(), "The download has to start over.")
                     }
                     response.code == 401 -> throw AbsException.Unauthorized()
                     !response.isSuccessful -> throw AbsException.Http(response.code, response.message)
@@ -283,10 +283,10 @@ class AudioDownloadWorker @AssistedInject constructor(
                     // Longer than the file: written twice over. Start it again.
                     part.delete()
                     progressed = false
-                    throw AbsException.Network(IOException("The download has to start over."))
+                    throw AbsException.Network(IOException(), "The download has to start over.")
                 }
                 if (expectedSize > 0 && written < expectedSize) {
-                    throw AbsException.Network(IOException("The connection closed before the file finished."))
+                    throw AbsException.Network(IOException(), "The connection closed before the file finished.")
                 }
             }
         } finally {

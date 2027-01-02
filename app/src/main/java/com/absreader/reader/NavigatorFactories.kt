@@ -84,6 +84,8 @@ object NavigatorFactories {
         selectionCallback: android.view.ActionMode.Callback? = null,
         initialLocator: Locator? = session.lastLocator,
         eink: Boolean = false,
+        /** An EPUB shows its first page and reports its position. Can be called again for later pages. */
+        onReady: () -> Unit = {},
     ): FragmentFactory {
         val appContext = context.applicationContext
         return when (session.format) {
@@ -91,7 +93,7 @@ object NavigatorFactories {
                 initialLocator = initialLocator,
                 initialPreferences = settings.toEpubPreferences(eink),
                 configuration = EpubNavigatorFragment.Configuration(
-                    readiumCssRsProperties = settings.pageLayout.toRsProperties(),
+                    readiumCssRsProperties = settings.pageLayout(context.resources.configuration).toRsProperties(),
                 ).apply {
                     selectionActionModeCallback = selectionCallback
                 },
@@ -104,6 +106,11 @@ object NavigatorFactories {
                             )
                         }
                     }
+                },
+                // Called only once the chapter the book opened at has loaded, unlike onPageLoaded,
+                // which neighboring chapters loaded ahead of time also trigger.
+                paginationListener = object : EpubNavigatorFragment.PaginationListener {
+                    override fun onPageChanged(pageIndex: Int, totalPages: Int, locator: Locator) = onReady()
                 },
             )
             BookFormat.Pdf -> PdfNavigatorFactory(session.publication, PdfiumEngineProvider())

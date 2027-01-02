@@ -4,6 +4,7 @@ import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.flow.combine
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.ViewGroup
@@ -26,6 +27,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.absreader.R
 import com.absreader.data.BookFormat
+import com.absreader.data.prefs.AppTheme
 import com.absreader.data.prefs.ReaderSettings
 import com.absreader.sync.abs.EbookLocationCodec
 import com.absreader.ui.theme.AbsReaderTheme
@@ -66,6 +68,7 @@ import org.readium.r2.navigator.epub.EpubNavigatorFragment
 import org.readium.r2.navigator.input.InputListener
 import org.readium.r2.navigator.input.TapEvent
 import org.readium.r2.shared.ExperimentalReadiumApi
+import org.readium.r2.shared.publication.Layout
 import org.readium.r2.shared.publication.Link
 import org.readium.r2.shared.publication.Locator
 
@@ -89,6 +92,12 @@ class ReaderActivity : AppCompatActivity() {
     /** The layout the navigator was built with. A different one needs a new navigator. */
     private var navigatorLayout: PageLayout? = null
     private lateinit var pageCurl: PageCurlLayout
+    /**
+     * Whether the navigator has shown its first page. Until then Readium reports no positions, and a
+     * page turn skips to the next chapter, so turns are ignored and a jump waits in [pendingJump].
+     */
+    private var navigatorReady = false
+    private var pendingJump: Locator? = null
     private val selectionMenu = SelectionMenu { action -> lifecycleScope.launch { onSelectionAction(action) } }
 
     private val saveJson = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -116,9 +125,11 @@ class ReaderActivity : AppCompatActivity() {
                 deps.settings().currentReaderSettings() to deps.settings().currentEInkMode()
             }
             supportFragmentManager.fragmentFactory =
-                NavigatorFactories.fragmentFactory(this, existing, settings, selectionMenu, eink = eink)
-            navigatorLayout = settings.pageLayout
+                NavigatorFactories.fragmentFactory(this, existing, settings, selectionMenu, eink = eink, onReady = ::onNavigatorReady)
+            navigatorLayout = settings.pageLayout(resources.configuration)
+            navigatorReady = !reportsReady(existing, existing.lastLocator)
             super.onCreate(savedInstanceState)
+            chromeVisible = savedInstanceState.getBoolean(STATE_CHROME)
         } else {
             super.onCreate(null)
         }
@@ -136,7 +147,9 @@ class ReaderActivity : AppCompatActivity() {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
                 val eink by viewModel.einkMode.collectAsState()
-                AbsReaderTheme(eink = eink) {
+                val theme by viewModel.appTheme.collectAsState()
+                val dynamic by viewModel.dynamicColor.collectAsState()
+                AbsReaderTheme(theme, dynamic, eink) {
                     ReaderOverlay(
                         viewModel = viewModel,
                         chromeVisible = chromeVisible,
@@ -164,7 +177,8 @@ class ReaderActivity : AppCompatActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 // E-ink mode changes the page colors, so it re-applies the settings too.
-                combine(viewModel.readerSettings, viewModel.einkMode) { settings, _ -> settings }
+                // The app theme colors the toolbar, and so the status bar icons over it.
+                combine(viewModel.readerSettings, viewModel.einkMode, viewModel.appTheme) { settings, _, _ -> settings }
                     .collectLatest(::applySettings)
             }
         }
@@ -190,14 +204,36 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     private fun addNavigator(session: ReaderSession, settings: ReaderSettings, at: Locator?) {
+        navigatorReady = !reportsReady(session, at)
         supportFragmentManager.fragmentFactory =
             NavigatorFactories.fragmentFactory(
                 this, session, settings, selectionMenu, initialLocator = at, eink = viewModel.einkMode.value,
+                onReady = ::onNavigatorReady,
             )
         supportFragmentManager.commitNow {
             add(R.id.reader_container, NavigatorFactories.fragmentClass(session.format), Bundle(), NavigatorFactories.TAG)
         }
-        navigatorLayout = settings.pageLayout
+        navigatorLayout = settings.pageLayout(resources.configuration)
+    }
+
+    /**
+     * Whether the navigator will report that it's ready. Only reflowable EPUBs do, and not when the
+     * position to open at is in a chapter the book doesn't have: that one never loads, so waiting for
+     * it would leave the reader unable to turn pages.
+     */
+    private fun reportsReady(session: ReaderSession, at: Locator?): Boolean {
+        val publication = session.publication
+        return session.format == BookFormat.Epub && publication.metadata.layout != Layout.FIXED &&
+            (at == null || publication.readingOrder.any { it.url().isEquivalent(at.href) })
+    }
+
+    private fun canNavigate(): Boolean = navigator != null && navigatorReady
+
+    private fun onNavigatorReady() {
+        if (navigatorReady) return
+        navigatorReady = true
+        pendingJump?.let { navigator?.go(it, animated = false) }
+        pendingJump = null
     }
 
     /**
@@ -218,6 +254,13 @@ class ReaderActivity : AppCompatActivity() {
 
     /** Edge taps turn pages (when enabled); a tap in the middle, or any tap while controls show, toggles them. */
     private val overlayActions = object : ReaderOverlayActions {
+        override fun turnPage(forward: Boolean) {
+            val nav = navigator as? OverflowableNavigator ?: return
+            if (!canNavigate()) return
+            val animated = !viewModel.einkMode.value
+            if (forward) nav.goForward(animated) else nav.goBackward(animated)
+        }
+
         override fun showSearchResult(locator: Locator) {
             goTo(locator)
             setChrome(false)
@@ -325,7 +368,7 @@ class ReaderActivity : AppCompatActivity() {
                             )
                             if (!chromeVisible && viewModel.tts.state.value.follow) {
                                 lastTtsMoveAt = android.os.SystemClock.elapsedRealtime()
-                                nav.go(locator, animated = false)
+                                if (canNavigate()) nav.go(locator, animated = false) else pendingJump = locator
                             }
                         }
                     }
@@ -419,6 +462,7 @@ class ReaderActivity : AppCompatActivity() {
      */
     private fun turnPage(forward: Boolean) {
         val nav = navigator as? OverflowableNavigator ?: return
+        if (!canNavigate()) return
         if (curlHost.curlEnabled()) {
             pageCurl.turnAnimated(forward)
             return
@@ -435,7 +479,8 @@ class ReaderActivity : AppCompatActivity() {
             viewModel.readerSettings.value.pageTurnAnimation && !viewModel.einkMode.value && turnsSideways()
 
         // E-ink screens ghost and smear while the navigator slides its pages under the finger.
-        override fun instantSwipeEnabled(): Boolean = viewModel.einkMode.value && turnsSideways()
+        // Until the book has loaded, this also keeps swipes from the navigator: [turn] ignores them.
+        override fun instantSwipeEnabled(): Boolean = !canNavigate() || (viewModel.einkMode.value && turnsSideways())
 
         /** Whether swipes turn pages: paginated sideways, with no controls showing. */
         @OptIn(ExperimentalReadiumApi::class)
@@ -454,6 +499,7 @@ class ReaderActivity : AppCompatActivity() {
 
         override fun turn(forward: Boolean): Boolean {
             val nav = navigator as? OverflowableNavigator ?: return false
+            if (!canNavigate()) return false
             turnedFrom = nav.currentLocator.value
             onUserNavigated()
             return if (forward) nav.goForward(animated = false) else nav.goBackward(animated = false)
@@ -473,7 +519,7 @@ class ReaderActivity : AppCompatActivity() {
 
     private fun applySettings(settings: ReaderSettings) {
         val session = (viewModel.state.value as? ReaderState.Ready)?.session
-        if (session?.format == BookFormat.Epub && navigator != null && settings.pageLayout != navigatorLayout) {
+        if (session?.format == BookFormat.Epub && navigator != null && settings.pageLayout(resources.configuration) != navigatorLayout) {
             rebuildNavigator(session, settings) // applies the rest of the settings once attached
             return
         }
@@ -493,18 +539,26 @@ class ReaderActivity : AppCompatActivity() {
     private fun updateSystemBars(settings: ReaderSettings) {
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        val systemDark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        val dark = when (viewModel.appTheme.value.takeIf { chromeVisible }) {
+            AppTheme.Light -> false
+            AppTheme.Dark -> true
+            else -> systemDark
+        }
+        controller.isAppearanceLightStatusBars = !dark
+        controller.isAppearanceLightNavigationBars = !dark
         if (settings.immersive && !chromeVisible) controller.hide(WindowInsetsCompat.Type.systemBars())
         else controller.show(WindowInsetsCompat.Type.systemBars())
     }
 
     private fun goTo(locator: Locator) {
         onUserNavigated()
-        navigator?.go(locator, animated = false)
+        if (canNavigate()) navigator?.go(locator, animated = false) else pendingJump = locator
     }
 
     private fun goTo(link: Link) {
-        onUserNavigated()
-        navigator?.go(link, animated = false)
+        val session = (viewModel.state.value as? ReaderState.Ready)?.session
+        session?.publication?.locatorFromLink(link)?.let(::goTo)
         setChrome(false)
     }
 
@@ -517,6 +571,11 @@ class ReaderActivity : AppCompatActivity() {
             }
         }
         return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_CHROME, chromeVisible)
     }
 
     override fun onStart() {
@@ -532,6 +591,7 @@ class ReaderActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_ITEM_ID = "itemId"
+        private const val STATE_CHROME = "chrome"
         private const val EDGE = 0.25f
         /** How long a page turn may take to show before it counts as not having moved (book start or end). */
         private const val TURN_TIMEOUT_MS = 700L

@@ -1,0 +1,4 @@
+• Better layouts in landscape and on tablets and foldables: side tabs, and audiobook controls that always fit.
+• Turning pages before a book has loaded no longer skips chapters or loses your place.
+• The reader follows the app's theme and keeps its toolbar and settings open when you fold or rotate.
+• Whole ebook covers in square libraries, clearer connection messages, and other small fixes.

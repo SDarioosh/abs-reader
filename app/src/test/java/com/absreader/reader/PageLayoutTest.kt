@@ -42,8 +42,17 @@ class PageLayoutTest {
     }
 
     @Test
+    fun `two columns fall back to one on a phone held upright`() {
+        val two = ReaderSettings(columns = ReaderColumns.Two)
+        assertEquals(ReaderColumns.One, two.pageLayout(411, 891).columns)
+        assertEquals(ReaderColumns.Two, two.pageLayout(914, 411).columns)
+        assertEquals(ReaderColumns.Two, two.pageLayout(600, 960).columns)
+        assertEquals(ReaderColumns.Auto, ReaderSettings().pageLayout(411, 891).columns)
+    }
+
+    @Test
     fun `settings saved before the layout options existed get the defaults`() {
         val settings = Json { ignoreUnknownKeys = true }.decodeFromString<ReaderSettings>("""{"fontSize":1.2}""")
-        assertEquals(PageLayout(ReaderLineWidth.Wide, ReaderColumns.Auto), settings.pageLayout)
+        assertEquals(PageLayout(ReaderLineWidth.Wide, ReaderColumns.Auto), settings.pageLayout(411, 891))
     }
 }

@@ -37,6 +37,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
@@ -48,16 +49,19 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -71,6 +75,7 @@ import org.readium.r2.shared.publication.Locator
 
 /** Things the overlay asks the activity to do (they need the navigator or Android intents). */
 interface ReaderOverlayActions {
+    fun turnPage(forward: Boolean)
     fun showSearchResult(locator: Locator)
     fun clearSearchHighlight()
     fun shareMarkdown()
@@ -123,9 +128,9 @@ fun ReaderOverlay(
             val ttsState by viewModel.tts.state.collectAsStateWithLifecycle()
             val ttsHere = ttsState.active && ttsState.itemId == session.itemId
 
-            var showContents by remember { mutableStateOf(false) }
-            var showSettings by remember { mutableStateOf(false) }
-            var showTtsSettings by remember { mutableStateOf(false) }
+            var showContents by rememberSaveable { mutableStateOf(false) }
+            var showSettings by rememberSaveable { mutableStateOf(false) }
+            var showTtsSettings by rememberSaveable { mutableStateOf(false) }
             var menu by remember { mutableStateOf(false) }
             val snackbar = remember { SnackbarHostState() }
             LaunchedEffect(Unit) { viewModel.messages.collect { snackbar.showSnackbar(it) } }
@@ -170,6 +175,8 @@ fun ReaderOverlay(
             val chromeColor = MaterialTheme.colorScheme.surfaceContainer
             val bookmarked = viewModel.bookmarkAt(locator) != null
             val isEpub = session.format == BookFormat.Epub
+            // Search moves into the menu on phones, to leave room for the title.
+            val narrow = LocalConfiguration.current.screenWidthDp < 600
 
             Box(Modifier.fillMaxSize()) {
                 AnimatedVisibility(
@@ -190,7 +197,7 @@ fun ReaderOverlay(
                             },
                             navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Close book") } },
                             actions = {
-                                if (isEpub) IconButton(onClick = { viewModel.openSearch() }) { Icon(Icons.Filled.Search, "Search in book") }
+                                if (isEpub && !narrow) IconButton(onClick = { viewModel.openSearch() }) { Icon(Icons.Filled.Search, "Search in book") }
                                 IconButton(onClick = { locator?.let(viewModel::toggleBookmark) }) {
                                     Icon(
                                         if (bookmarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
@@ -201,6 +208,9 @@ fun ReaderOverlay(
                                 if (isEpub) IconButton(onClick = { showSettings = true }) { Icon(Icons.Filled.TextFields, "Reading settings") }
                                 IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
                                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                    if (isEpub && narrow) {
+                                        DropdownMenuItem(text = { Text("Search in book") }, onClick = { menu = false; viewModel.openSearch() })
+                                    }
                                     DropdownMenuItem(text = { Text("Mark as finished") }, onClick = {
                                         menu = false; viewModel.setFinished(true); onHideChrome()
                                     })
@@ -216,38 +226,41 @@ fun ReaderOverlay(
                     }
                 }
 
-                Column(Modifier.align(Alignment.BottomCenter)) {
-                    if (ttsHere) {
-                        TtsBar(ttsState, viewModel.tts, onSettings = { showTtsSettings = true }, Modifier.background(chromeColor))
-                    }
-                    AnimatedVisibility(
-                        visible = chromeVisible,
-                        enter = if (eink) EnterTransition.None else slideInVertically { it } + fadeIn(),
-                        exit = if (eink) ExitTransition.None else slideOutVertically { it } + fadeOut(),
-                    ) {
-                        Column {
-                            if (eink) HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                            BottomBar(
-                                session, locator, onGo,
-                                onPrevious = { (navigator as? org.readium.r2.navigator.OverflowableNavigator)?.goBackward(animated = !eink) },
-                                onNext = { (navigator as? org.readium.r2.navigator.OverflowableNavigator)?.goForward(animated = !eink) },
-                                showListen = isEpub && !ttsHere,
-                                onListen = { actions.startTts(); onHideChrome() },
-                                modifier = Modifier.background(chromeColor),
-                            )
+                // Without a Surface around them, the bars' text and icons would stay black in the dark theme.
+                CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+                    Column(Modifier.align(Alignment.BottomCenter)) {
+                        if (ttsHere) {
+                            TtsBar(ttsState, viewModel.tts, onSettings = { showTtsSettings = true }, Modifier.background(chromeColor))
                         }
-                    }
-                    if (!chromeVisible && !ttsHere) {
-                        // EPUB screens are counted in the page itself, after it lays out again.
-                        var pages by remember { mutableStateOf<ChapterPages?>(null) }
-                        if (isEpub && !settings.scroll) {
-                            LaunchedEffect(locator, settings) {
-                                delay(150)
-                                pages = ChapterPages.of(navigator)
+                        AnimatedVisibility(
+                            visible = chromeVisible,
+                            enter = if (eink) EnterTransition.None else slideInVertically { it } + fadeIn(),
+                            exit = if (eink) ExitTransition.None else slideOutVertically { it } + fadeOut(),
+                        ) {
+                            Column {
+                                if (eink) HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                                BottomBar(
+                                    session, locator, onGo,
+                                    onPrevious = { actions.turnPage(forward = false) },
+                                    onNext = { actions.turnPage(forward = true) },
+                                    showListen = isEpub && !ttsHere,
+                                    onListen = { actions.startTts(); onHideChrome() },
+                                    modifier = Modifier.background(chromeColor),
+                                )
                             }
                         }
-                        val left = if (isEpub) pages?.left.takeIf { !settings.scroll } else positionsLeft(session, locator)
-                        ProgressFooter(locator, left, settings.theme, eink)
+                        if (!chromeVisible && !ttsHere) {
+                            // EPUB screens are counted in the page itself, after it lays out again.
+                            var pages by remember { mutableStateOf<ChapterPages?>(null) }
+                            if (isEpub && !settings.scroll) {
+                                LaunchedEffect(locator, settings) {
+                                    delay(150)
+                                    pages = ChapterPages.of(navigator)
+                                }
+                            }
+                            val left = if (isEpub) pages?.left.takeIf { !settings.scroll } else positionsLeft(session, locator)
+                            ProgressFooter(locator, left, settings.theme, eink)
+                        }
                     }
                 }
 
@@ -255,7 +268,10 @@ fun ReaderOverlay(
             }
 
             if (showContents) {
-                ModalBottomSheet(onDismissRequest = { showContents = false }) {
+                ModalBottomSheet(
+                    onDismissRequest = { showContents = false },
+                    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                ) {
                     ContentsSheet(
                         session = session,
                         locator = locator,
@@ -268,7 +284,10 @@ fun ReaderOverlay(
                 }
             }
             if (showSettings) {
-                ModalBottomSheet(onDismissRequest = { showSettings = false }) {
+                ModalBottomSheet(
+                    onDismissRequest = { showSettings = false },
+                    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                ) {
                     ReaderSettingsSheet(settings, viewModel::updateSettings)
                 }
             }

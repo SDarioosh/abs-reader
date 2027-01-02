@@ -1,5 +1,6 @@
 package com.absreader.reader
 
+import android.content.res.Configuration
 import com.absreader.data.prefs.ReaderColumns
 import com.absreader.data.prefs.ReaderLineWidth
 import com.absreader.data.prefs.ReaderSettings
@@ -58,4 +59,14 @@ data class PageLayout(val lineWidth: ReaderLineWidth, val columns: ReaderColumns
     }
 }
 
-val ReaderSettings.pageLayout: PageLayout get() = PageLayout(lineWidth, columns)
+/** Two columns need room: on a phone held upright the lines get too short and headings break mid-word. */
+fun fitsTwoColumns(widthDp: Int, heightDp: Int): Boolean = widthDp >= 600 || widthDp > heightDp
+
+/** The layout for a window of this size: one column where the chosen two don't fit. */
+fun ReaderSettings.pageLayout(widthDp: Int, heightDp: Int): PageLayout = PageLayout(
+    lineWidth,
+    if (columns == ReaderColumns.Two && !fitsTwoColumns(widthDp, heightDp)) ReaderColumns.One else columns,
+)
+
+fun ReaderSettings.pageLayout(configuration: Configuration): PageLayout =
+    pageLayout(configuration.screenWidthDp, configuration.screenHeightDp)
