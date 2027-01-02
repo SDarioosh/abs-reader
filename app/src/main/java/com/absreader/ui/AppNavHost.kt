@@ -1,6 +1,8 @@
 package com.absreader.ui
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
@@ -161,7 +163,9 @@ private fun HomeScreen(
             }
         },
     ) { padding ->
-        val modifier = Modifier.padding(bottom = padding.calculateBottomPadding())
+        val bottom = PaddingValues(bottom = padding.calculateBottomPadding())
+        // Consumed, so the screens' own Scaffolds don't leave room for the gesture bar a second time.
+        val modifier = Modifier.padding(bottom).consumeWindowInsets(bottom)
         when (Tab.entries[tab]) {
             Tab.Library -> LibraryScreen(openBook, openFiltered, readBook, modifier, onSignInAgain = signInAgain, openPlayer = openPlayer)
             Tab.Downloads -> DownloadsScreen(openBook, readBook, modifier, openPlayer = openPlayer)
