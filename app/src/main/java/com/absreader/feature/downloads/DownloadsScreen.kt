@@ -38,6 +38,7 @@ import com.absreader.download.AudioDownloadState
 import com.absreader.download.AudioDownloads
 import com.absreader.download.Downloads
 import com.absreader.ui.components.BookCover
+import com.absreader.ui.components.LoadingState
 import com.absreader.ui.components.MessageState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -58,14 +59,15 @@ class DownloadsViewModel @Inject constructor(
     private val audioDownloads: AudioDownloads,
     private val player: com.absreader.audio.AudioPlayerController,
 ) : ViewModel() {
-    val books: StateFlow<List<BookWithProgress>> = accounts.activeAccount.flatMapLatest { a ->
+    /** Null until loaded, so an empty list really means no downloads. */
+    val books: StateFlow<List<BookWithProgress>?> = accounts.activeAccount.flatMapLatest { a ->
         if (a == null) flowOf(emptyList()) else books.observeDownloaded(a.id)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     /** Audiobook downloads, finished or not, apart from ebook files. */
-    val audiobooks: StateFlow<List<AudioDownloadRow>> = accounts.activeAccount.flatMapLatest { a ->
+    val audiobooks: StateFlow<List<AudioDownloadRow>?> = accounts.activeAccount.flatMapLatest { a ->
         if (a == null) flowOf(emptyList()) else audioDownloads.observeAll(a.id)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     fun deleteAudio(itemId: String) {
         val a = accounts.activeAccount.value ?: return
@@ -95,10 +97,16 @@ fun DownloadsScreen(
     openPlayer: (String) -> Unit = openBook,
     viewModel: DownloadsViewModel = hiltViewModel(),
 ) {
-    val books by viewModel.books.collectAsStateWithLifecycle()
-    val audiobooks by viewModel.audiobooks.collectAsStateWithLifecycle()
+    val loadedBooks by viewModel.books.collectAsStateWithLifecycle()
+    val loadedAudiobooks by viewModel.audiobooks.collectAsStateWithLifecycle()
     val context = LocalContext.current
     Scaffold(modifier = modifier, topBar = { TopAppBar(title = { Text("Downloads") }) }) { padding ->
+        val books = loadedBooks
+        val audiobooks = loadedAudiobooks
+        if (books == null || audiobooks == null) {
+            LoadingState(Modifier.padding(padding))
+            return@Scaffold
+        }
         if (books.isEmpty() && audiobooks.isEmpty()) {
             MessageState("Books and audiobooks you download are available offline here.", Modifier.padding(padding))
             return@Scaffold
