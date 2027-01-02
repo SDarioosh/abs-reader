@@ -39,7 +39,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,7 +74,15 @@ data class UiBook(
 )
 
 @Composable
-fun BookCover(url: String?, title: String, modifier: Modifier = Modifier, square: Boolean = false) {
+fun BookCover(
+    url: String?,
+    title: String,
+    modifier: Modifier = Modifier,
+    square: Boolean = false,
+    /** Show the whole cover, with space beside it, instead of cropping it to fill. */
+    fit: Boolean = false,
+) {
+    var loaded by remember(url) { mutableStateOf(false) }
     Box(
         modifier
             .aspectRatio(if (square) 1f else 2f / 3f)
@@ -80,7 +90,8 @@ fun BookCover(url: String?, title: String, modifier: Modifier = Modifier, square
             .background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center,
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(8.dp)) {
+        // A fitted cover leaves the sides open, where this would show from behind it.
+        if (!fit || !loaded) Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(8.dp)) {
             Icon(Icons.Outlined.MenuBook, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
                 title,
@@ -99,7 +110,8 @@ fun BookCover(url: String?, title: String, modifier: Modifier = Modifier, square
             AsyncImage(
                 model = request,
                 contentDescription = null,
-                contentScale = ContentScale.Crop,
+                contentScale = if (fit) ContentScale.Fit else ContentScale.Crop,
+                onSuccess = { loaded = true },
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -149,7 +161,7 @@ fun BookTile(
             .padding(4.dp),
     ) {
         Box {
-            BookCover(book.coverUrl, book.title, Modifier.fillMaxWidth(), square = book.squareCover)
+            BookCover(book.coverUrl, book.title, Modifier.fillMaxWidth(), square = book.squareCover, fit = book.squareCover && !book.audio)
             Box(
                 Modifier
                     .align(Alignment.TopEnd)

@@ -568,7 +568,7 @@ private fun DetailContent(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            BookCover(state.coverUrl, state.title, Modifier.width(140.dp), square = state.squareCover)
+            BookCover(state.coverUrl, state.title, Modifier.width(140.dp), square = state.squareCover, fit = state.squareCover && !state.hasAudio)
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(state.title, style = MaterialTheme.typography.headlineSmall)
                 metadata?.subtitle?.let { Text(it, style = MaterialTheme.typography.titleSmall) }
