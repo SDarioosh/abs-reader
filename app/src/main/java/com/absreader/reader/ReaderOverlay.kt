@@ -37,6 +37,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
@@ -48,6 +49,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -224,38 +226,41 @@ fun ReaderOverlay(
                     }
                 }
 
-                Column(Modifier.align(Alignment.BottomCenter)) {
-                    if (ttsHere) {
-                        TtsBar(ttsState, viewModel.tts, onSettings = { showTtsSettings = true }, Modifier.background(chromeColor))
-                    }
-                    AnimatedVisibility(
-                        visible = chromeVisible,
-                        enter = if (eink) EnterTransition.None else slideInVertically { it } + fadeIn(),
-                        exit = if (eink) ExitTransition.None else slideOutVertically { it } + fadeOut(),
-                    ) {
-                        Column {
-                            if (eink) HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                            BottomBar(
-                                session, locator, onGo,
-                                onPrevious = { actions.turnPage(forward = false) },
-                                onNext = { actions.turnPage(forward = true) },
-                                showListen = isEpub && !ttsHere,
-                                onListen = { actions.startTts(); onHideChrome() },
-                                modifier = Modifier.background(chromeColor),
-                            )
+                // Without a Surface around them, the bars' text and icons would stay black in the dark theme.
+                CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+                    Column(Modifier.align(Alignment.BottomCenter)) {
+                        if (ttsHere) {
+                            TtsBar(ttsState, viewModel.tts, onSettings = { showTtsSettings = true }, Modifier.background(chromeColor))
                         }
-                    }
-                    if (!chromeVisible && !ttsHere) {
-                        // EPUB screens are counted in the page itself, after it lays out again.
-                        var pages by remember { mutableStateOf<ChapterPages?>(null) }
-                        if (isEpub && !settings.scroll) {
-                            LaunchedEffect(locator, settings) {
-                                delay(150)
-                                pages = ChapterPages.of(navigator)
+                        AnimatedVisibility(
+                            visible = chromeVisible,
+                            enter = if (eink) EnterTransition.None else slideInVertically { it } + fadeIn(),
+                            exit = if (eink) ExitTransition.None else slideOutVertically { it } + fadeOut(),
+                        ) {
+                            Column {
+                                if (eink) HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                                BottomBar(
+                                    session, locator, onGo,
+                                    onPrevious = { actions.turnPage(forward = false) },
+                                    onNext = { actions.turnPage(forward = true) },
+                                    showListen = isEpub && !ttsHere,
+                                    onListen = { actions.startTts(); onHideChrome() },
+                                    modifier = Modifier.background(chromeColor),
+                                )
                             }
                         }
-                        val left = if (isEpub) pages?.left.takeIf { !settings.scroll } else positionsLeft(session, locator)
-                        ProgressFooter(locator, left, settings.theme, eink)
+                        if (!chromeVisible && !ttsHere) {
+                            // EPUB screens are counted in the page itself, after it lays out again.
+                            var pages by remember { mutableStateOf<ChapterPages?>(null) }
+                            if (isEpub && !settings.scroll) {
+                                LaunchedEffect(locator, settings) {
+                                    delay(150)
+                                    pages = ChapterPages.of(navigator)
+                                }
+                            }
+                            val left = if (isEpub) pages?.left.takeIf { !settings.scroll } else positionsLeft(session, locator)
+                            ProgressFooter(locator, left, settings.theme, eink)
+                        }
                     }
                 }
 
