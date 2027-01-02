@@ -126,6 +126,7 @@ class ReaderActivity : AppCompatActivity() {
                 NavigatorFactories.fragmentFactory(this, existing, settings, selectionMenu, eink = eink, onReady = ::onNavigatorReady)
             navigatorLayout = settings.pageLayout
             super.onCreate(savedInstanceState)
+            chromeVisible = savedInstanceState.getBoolean(STATE_CHROME)
         } else {
             super.onCreate(null)
         }
@@ -551,6 +552,11 @@ class ReaderActivity : AppCompatActivity() {
         return super.onKeyDown(keyCode, event)
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_CHROME, chromeVisible)
+    }
+
     override fun onStart() {
         super.onStart()
         if (navigator != null) viewModel.onReaderVisible()
@@ -564,6 +570,7 @@ class ReaderActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_ITEM_ID = "itemId"
+        private const val STATE_CHROME = "chrome"
         private const val EDGE = 0.25f
         /** How long a page turn may take to show before it counts as not having moved (book start or end). */
         private const val TURN_TIMEOUT_MS = 700L

@@ -54,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -124,9 +125,9 @@ fun ReaderOverlay(
             val ttsState by viewModel.tts.state.collectAsStateWithLifecycle()
             val ttsHere = ttsState.active && ttsState.itemId == session.itemId
 
-            var showContents by remember { mutableStateOf(false) }
-            var showSettings by remember { mutableStateOf(false) }
-            var showTtsSettings by remember { mutableStateOf(false) }
+            var showContents by rememberSaveable { mutableStateOf(false) }
+            var showSettings by rememberSaveable { mutableStateOf(false) }
+            var showTtsSettings by rememberSaveable { mutableStateOf(false) }
             var menu by remember { mutableStateOf(false) }
             val snackbar = remember { SnackbarHostState() }
             LaunchedEffect(Unit) { viewModel.messages.collect { snackbar.showSnackbar(it) } }
