@@ -4,6 +4,7 @@ import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.flow.combine
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.ViewGroup
@@ -26,6 +27,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.absreader.R
 import com.absreader.data.BookFormat
+import com.absreader.data.prefs.AppTheme
 import com.absreader.data.prefs.ReaderSettings
 import com.absreader.sync.abs.EbookLocationCodec
 import com.absreader.ui.theme.AbsReaderTheme
@@ -144,7 +146,9 @@ class ReaderActivity : AppCompatActivity() {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
                 val eink by viewModel.einkMode.collectAsState()
-                AbsReaderTheme(eink = eink) {
+                val theme by viewModel.appTheme.collectAsState()
+                val dynamic by viewModel.dynamicColor.collectAsState()
+                AbsReaderTheme(theme, dynamic, eink) {
                     ReaderOverlay(
                         viewModel = viewModel,
                         chromeVisible = chromeVisible,
@@ -172,7 +176,8 @@ class ReaderActivity : AppCompatActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 // E-ink mode changes the page colors, so it re-applies the settings too.
-                combine(viewModel.readerSettings, viewModel.einkMode) { settings, _ -> settings }
+                // The app theme colors the toolbar, and so the status bar icons over it.
+                combine(viewModel.readerSettings, viewModel.einkMode, viewModel.appTheme) { settings, _, _ -> settings }
                     .collectLatest(::applySettings)
             }
         }
@@ -526,6 +531,14 @@ class ReaderActivity : AppCompatActivity() {
     private fun updateSystemBars(settings: ReaderSettings) {
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        val systemDark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        val dark = when (viewModel.appTheme.value.takeIf { chromeVisible }) {
+            AppTheme.Light -> false
+            AppTheme.Dark -> true
+            else -> systemDark
+        }
+        controller.isAppearanceLightStatusBars = !dark
+        controller.isAppearanceLightNavigationBars = !dark
         if (settings.immersive && !chromeVisible) controller.hide(WindowInsetsCompat.Type.systemBars())
         else controller.show(WindowInsetsCompat.Type.systemBars())
     }

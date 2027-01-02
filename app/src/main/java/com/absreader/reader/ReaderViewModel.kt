@@ -83,6 +83,10 @@ class ReaderViewModel @Inject constructor(
     val readerSettings: StateFlow<ReaderSettings> =
         settings.readerSettings.stateIn(viewModelScope, SharingStarted.Eagerly, ReaderSettings())
 
+    val appTheme: StateFlow<com.absreader.data.prefs.AppTheme> =
+        settings.appTheme.stateIn(viewModelScope, SharingStarted.Eagerly, com.absreader.data.prefs.AppTheme.System)
+    val dynamicColor: StateFlow<Boolean> = settings.dynamicColor.stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
     val einkMode: StateFlow<Boolean> =
         settings.einkMode.stateIn(viewModelScope, SharingStarted.Eagerly, com.absreader.ui.theme.EInk.isEInkDevice)
 
