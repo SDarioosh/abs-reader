@@ -257,7 +257,10 @@ fun ReaderOverlay(
             }
 
             if (showContents) {
-                ModalBottomSheet(onDismissRequest = { showContents = false }) {
+                ModalBottomSheet(
+                    onDismissRequest = { showContents = false },
+                    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                ) {
                     ContentsSheet(
                         session = session,
                         locator = locator,
@@ -270,7 +273,10 @@ fun ReaderOverlay(
                 }
             }
             if (showSettings) {
-                ModalBottomSheet(onDismissRequest = { showSettings = false }) {
+                ModalBottomSheet(
+                    onDismissRequest = { showSettings = false },
+                    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                ) {
                     ReaderSettingsSheet(settings, viewModel::updateSettings)
                 }
             }
