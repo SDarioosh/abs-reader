@@ -1,6 +1,19 @@
 package com.absreader.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsBottomHeight
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailDefaults
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
@@ -143,34 +156,59 @@ private fun HomeScreen(
     onSignedOut: () -> Unit,
 ) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    Scaffold(
-        bottomBar = {
-            Column {
-                // The audiobook that's loaded, on every tab; a tap opens the player.
-                NowPlayingBar(onOpen = openPlayer)
-                // Above the tabs, so it shows on every tab until the account signs in again.
-                SignInExpiredBanner(onSignInAgain = signInAgain)
-                NavigationBar {
-                    Tab.entries.forEachIndexed { index, t ->
-                        NavigationBarItem(
-                            selected = tab == index,
-                            onClick = { tab = index },
-                            icon = { Icon(t.icon, contentDescription = null) },
-                            label = { Text(t.label) },
-                        )
-                    }
+    // Tabs go down the side where there's width to spare, or too little height for a bar below.
+    val window = LocalConfiguration.current
+    val rail = window.screenWidthDp >= 600 || window.screenHeightDp < 480
+    Row(Modifier.background(MaterialTheme.colorScheme.background)) {
+        if (rail) {
+            NavigationRail {
+                Tab.entries.forEachIndexed { index, t ->
+                    NavigationRailItem(
+                        selected = tab == index,
+                        onClick = { tab = index },
+                        icon = { Icon(t.icon, contentDescription = null) },
+                        label = { Text(t.label) },
+                    )
                 }
             }
-        },
-    ) { padding ->
-        val bottom = PaddingValues(bottom = padding.calculateBottomPadding())
-        // Consumed, so the screens' own Scaffolds don't leave room for the gesture bar a second time.
-        val modifier = Modifier.padding(bottom).consumeWindowInsets(bottom)
-        when (Tab.entries[tab]) {
-            Tab.Library -> LibraryScreen(openBook, openFiltered, readBook, modifier, onSignInAgain = signInAgain, openPlayer = openPlayer)
-            Tab.Downloads -> DownloadsScreen(openBook, readBook, modifier, openPlayer = openPlayer)
-            Tab.Stats -> StatsScreen(openBook, openShelf, modifier)
-            Tab.Settings -> SettingsScreen(addAccount, onSignedOut, modifier, signInAgain = signInAgain)
+        }
+        Scaffold(
+            // The rail already keeps clear of the system bars and camera on its side.
+            modifier = Modifier
+                .weight(1f)
+                .consumeWindowInsets(if (rail) NavigationRailDefaults.windowInsets.only(WindowInsetsSides.Start) else WindowInsets(0)),
+            bottomBar = {
+                Column {
+                    // The audiobook that's loaded, on every tab; a tap opens the player.
+                    NowPlayingBar(onOpen = openPlayer)
+                    // Above the tabs, so it shows on every tab until the account signs in again.
+                    SignInExpiredBanner(onSignInAgain = signInAgain)
+                    if (rail) {
+                        Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
+                    } else {
+                        NavigationBar {
+                            Tab.entries.forEachIndexed { index, t ->
+                                NavigationBarItem(
+                                    selected = tab == index,
+                                    onClick = { tab = index },
+                                    icon = { Icon(t.icon, contentDescription = null) },
+                                    label = { Text(t.label) },
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+        ) { padding ->
+            val bottom = PaddingValues(bottom = padding.calculateBottomPadding())
+            // Consumed, so the screens' own Scaffolds don't leave room for the gesture bar a second time.
+            val modifier = Modifier.padding(bottom).consumeWindowInsets(bottom)
+            when (Tab.entries[tab]) {
+                Tab.Library -> LibraryScreen(openBook, openFiltered, readBook, modifier, onSignInAgain = signInAgain, openPlayer = openPlayer)
+                Tab.Downloads -> DownloadsScreen(openBook, readBook, modifier, openPlayer = openPlayer)
+                Tab.Stats -> StatsScreen(openBook, openShelf, modifier)
+                Tab.Settings -> SettingsScreen(addAccount, onSignedOut, modifier, signInAgain = signInAgain)
+            }
         }
     }
 }
