@@ -771,7 +771,13 @@ private fun ReadButtons(state: BookDetailState, viewModel: BookDetailViewModel) 
                 val percent = (d as? DownloadState.Running)?.percent ?: -1
                 Button(onClick = {}, enabled = false) {
                     LoadingIndicator(small = 18.dp)
-                    Text(if (percent >= 0) "  Downloading $percent%" else "  Downloading…")
+                    Text(
+                        when {
+                            d == DownloadState.Queued -> "  Waiting…"
+                            percent >= 0 -> "  Downloading $percent%"
+                            else -> "  Downloading…"
+                        },
+                    )
                 }
                 OutlinedButton(onClick = viewModel::cancelDownload) { Text("Cancel") }
             }
@@ -790,5 +796,8 @@ private fun ReadButtons(state: BookDetailState, viewModel: BookDetailViewModel) 
                 }
             }
         }
+    }
+    if (state.download == DownloadState.Queued) {
+        Text("Waiting for a connection.", style = MaterialTheme.typography.bodySmall)
     }
 }
