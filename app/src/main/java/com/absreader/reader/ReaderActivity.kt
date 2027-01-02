@@ -127,6 +127,7 @@ class ReaderActivity : AppCompatActivity() {
             supportFragmentManager.fragmentFactory =
                 NavigatorFactories.fragmentFactory(this, existing, settings, selectionMenu, eink = eink, onReady = ::onNavigatorReady)
             navigatorLayout = settings.pageLayout(resources.configuration)
+            navigatorReady = !reportsReady(existing, existing.lastLocator)
             super.onCreate(savedInstanceState)
             chromeVisible = savedInstanceState.getBoolean(STATE_CHROME)
         } else {
@@ -203,7 +204,7 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     private fun addNavigator(session: ReaderSession, settings: ReaderSettings, at: Locator?) {
-        navigatorReady = false
+        navigatorReady = !reportsReady(session, at)
         supportFragmentManager.fragmentFactory =
             NavigatorFactories.fragmentFactory(
                 this, session, settings, selectionMenu, initialLocator = at, eink = viewModel.einkMode.value,
@@ -215,12 +216,18 @@ class ReaderActivity : AppCompatActivity() {
         navigatorLayout = settings.pageLayout(resources.configuration)
     }
 
-    /** Only reflowable EPUBs load their pages this way; other books can be used at once. */
-    private fun canNavigate(): Boolean {
-        val nav = navigator ?: return false
-        val publication = (viewModel.state.value as? ReaderState.Ready)?.session?.publication
-        return navigatorReady || nav !is EpubNavigatorFragment || publication?.metadata?.layout == Layout.FIXED
+    /**
+     * Whether the navigator will report that it's ready. Only reflowable EPUBs do, and not when the
+     * position to open at is in a chapter the book doesn't have: that one never loads, so waiting for
+     * it would leave the reader unable to turn pages.
+     */
+    private fun reportsReady(session: ReaderSession, at: Locator?): Boolean {
+        val publication = session.publication
+        return session.format == BookFormat.Epub && publication.metadata.layout != Layout.FIXED &&
+            (at == null || publication.readingOrder.any { it.url().isEquivalent(at.href) })
     }
+
+    private fun canNavigate(): Boolean = navigator != null && navigatorReady
 
     private fun onNavigatorReady() {
         if (navigatorReady) return
@@ -472,7 +479,8 @@ class ReaderActivity : AppCompatActivity() {
             viewModel.readerSettings.value.pageTurnAnimation && !viewModel.einkMode.value && turnsSideways()
 
         // E-ink screens ghost and smear while the navigator slides its pages under the finger.
-        override fun instantSwipeEnabled(): Boolean = viewModel.einkMode.value && turnsSideways()
+        // Until the book has loaded, this also keeps swipes from the navigator: [turn] ignores them.
+        override fun instantSwipeEnabled(): Boolean = !canNavigate() || (viewModel.einkMode.value && turnsSideways())
 
         /** Whether swipes turn pages: paginated sideways, with no controls showing. */
         @OptIn(ExperimentalReadiumApi::class)
