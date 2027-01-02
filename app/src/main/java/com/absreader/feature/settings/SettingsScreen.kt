@@ -49,6 +49,7 @@ import com.absreader.data.db.AccountEntity
 import com.absreader.data.prefs.AppTheme
 import com.absreader.data.prefs.SettingsRepository
 import com.absreader.sync.ProgressSyncScheduler
+import com.absreader.ui.components.readableWidth
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -255,7 +256,7 @@ fun SettingsScreen(
     }
 
     Scaffold(modifier = modifier, topBar = { TopAppBar(title = { Text("Settings") }) }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())) {
+        Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).readableWidth()) {
             SectionHeader("Audiobookshelf")
             accounts.forEach { a ->
                 ListItem(

@@ -56,6 +56,7 @@ import com.absreader.sync.abs.AbsLibraryItem
 import com.absreader.ui.components.BookCover
 import com.absreader.ui.components.LoadingState
 import com.absreader.ui.components.MessageState
+import com.absreader.ui.components.readableWidth
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -564,6 +565,7 @@ private fun DetailContent(
         modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
+            .readableWidth()
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {

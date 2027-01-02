@@ -92,6 +92,7 @@ import com.absreader.audio.formatClock
 import com.absreader.audio.formatLength
 import com.absreader.ui.components.BookCover
 import com.absreader.ui.components.LoadingIndicator
+import com.absreader.ui.components.readableWidth
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.SharingStarted
@@ -240,7 +241,7 @@ fun PlayerScreen(itemId: String, onBack: () -> Unit, viewModel: PlayerViewModel 
                 }
             } else {
                 Column(
-                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 8.dp),
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).readableWidth(640.dp).padding(horizontal = 24.dp, vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {

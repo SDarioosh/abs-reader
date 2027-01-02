@@ -40,6 +40,7 @@ import com.absreader.download.Downloads
 import com.absreader.ui.components.BookCover
 import com.absreader.ui.components.LoadingState
 import com.absreader.ui.components.MessageState
+import com.absreader.ui.components.readableWidth
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.SharingStarted
@@ -123,7 +124,7 @@ fun DownloadsScreen(
                         onDelete = { viewModel.deleteAudio(row.download.itemId) },
                         onResume = { viewModel.resumeAudio(row) },
                     )
-                    HorizontalDivider()
+                    HorizontalDivider(Modifier.readableWidth())
                 }
             }
             if (books.isNotEmpty() && audiobooks.isNotEmpty()) {
@@ -147,9 +148,9 @@ fun DownloadsScreen(
                             IconButton(onClick = { viewModel.delete(book.itemId) }) { Icon(Icons.Outlined.Delete, "Remove download") }
                         }
                     },
-                    modifier = Modifier.clickable { readBook(book.itemId) },
+                    modifier = Modifier.readableWidth().clickable { readBook(book.itemId) },
                 )
-                HorizontalDivider()
+                HorizontalDivider(Modifier.readableWidth())
             }
         }
     }
@@ -161,7 +162,7 @@ private fun SectionTitle(text: String) {
         text,
         style = androidx.compose.material3.MaterialTheme.typography.titleSmall,
         color = androidx.compose.material3.MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
+        modifier = Modifier.readableWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
     )
 }
 
@@ -211,6 +212,6 @@ private fun AudioDownloadItem(
                 }
             }
         },
-        modifier = Modifier.clickable(enabled = state is AudioDownloadState.Downloaded, onClick = onPlay),
+        modifier = Modifier.readableWidth().clickable(enabled = state is AudioDownloadState.Downloaded, onClick = onPlay),
     )
 }
