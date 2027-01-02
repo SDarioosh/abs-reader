@@ -71,6 +71,7 @@ import org.readium.r2.shared.publication.Locator
 
 /** Things the overlay asks the activity to do (they need the navigator or Android intents). */
 interface ReaderOverlayActions {
+    fun turnPage(forward: Boolean)
     fun showSearchResult(locator: Locator)
     fun clearSearchHighlight()
     fun shareMarkdown()
@@ -229,8 +230,8 @@ fun ReaderOverlay(
                             if (eink) HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                             BottomBar(
                                 session, locator, onGo,
-                                onPrevious = { (navigator as? org.readium.r2.navigator.OverflowableNavigator)?.goBackward(animated = !eink) },
-                                onNext = { (navigator as? org.readium.r2.navigator.OverflowableNavigator)?.goForward(animated = !eink) },
+                                onPrevious = { actions.turnPage(forward = false) },
+                                onNext = { actions.turnPage(forward = true) },
                                 showListen = isEpub && !ttsHere,
                                 onListen = { actions.startTts(); onHideChrome() },
                                 modifier = Modifier.background(chromeColor),

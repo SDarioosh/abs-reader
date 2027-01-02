@@ -66,6 +66,7 @@ import org.readium.r2.navigator.epub.EpubNavigatorFragment
 import org.readium.r2.navigator.input.InputListener
 import org.readium.r2.navigator.input.TapEvent
 import org.readium.r2.shared.ExperimentalReadiumApi
+import org.readium.r2.shared.publication.Layout
 import org.readium.r2.shared.publication.Link
 import org.readium.r2.shared.publication.Locator
 
@@ -89,6 +90,12 @@ class ReaderActivity : AppCompatActivity() {
     /** The layout the navigator was built with. A different one needs a new navigator. */
     private var navigatorLayout: PageLayout? = null
     private lateinit var pageCurl: PageCurlLayout
+    /**
+     * Whether the navigator has shown its first page. Until then Readium reports no positions, and a
+     * page turn skips to the next chapter, so turns are ignored and a jump waits in [pendingJump].
+     */
+    private var navigatorReady = false
+    private var pendingJump: Locator? = null
     private val selectionMenu = SelectionMenu { action -> lifecycleScope.launch { onSelectionAction(action) } }
 
     private val saveJson = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -116,7 +123,7 @@ class ReaderActivity : AppCompatActivity() {
                 deps.settings().currentReaderSettings() to deps.settings().currentEInkMode()
             }
             supportFragmentManager.fragmentFactory =
-                NavigatorFactories.fragmentFactory(this, existing, settings, selectionMenu, eink = eink)
+                NavigatorFactories.fragmentFactory(this, existing, settings, selectionMenu, eink = eink, onReady = ::onNavigatorReady)
             navigatorLayout = settings.pageLayout
             super.onCreate(savedInstanceState)
         } else {
@@ -190,14 +197,30 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     private fun addNavigator(session: ReaderSession, settings: ReaderSettings, at: Locator?) {
+        navigatorReady = false
         supportFragmentManager.fragmentFactory =
             NavigatorFactories.fragmentFactory(
                 this, session, settings, selectionMenu, initialLocator = at, eink = viewModel.einkMode.value,
+                onReady = ::onNavigatorReady,
             )
         supportFragmentManager.commitNow {
             add(R.id.reader_container, NavigatorFactories.fragmentClass(session.format), Bundle(), NavigatorFactories.TAG)
         }
         navigatorLayout = settings.pageLayout
+    }
+
+    /** Only reflowable EPUBs load their pages this way; other books can be used at once. */
+    private fun canNavigate(): Boolean {
+        val nav = navigator ?: return false
+        val publication = (viewModel.state.value as? ReaderState.Ready)?.session?.publication
+        return navigatorReady || nav !is EpubNavigatorFragment || publication?.metadata?.layout == Layout.FIXED
+    }
+
+    private fun onNavigatorReady() {
+        if (navigatorReady) return
+        navigatorReady = true
+        pendingJump?.let { navigator?.go(it, animated = false) }
+        pendingJump = null
     }
 
     /**
@@ -218,6 +241,13 @@ class ReaderActivity : AppCompatActivity() {
 
     /** Edge taps turn pages (when enabled); a tap in the middle, or any tap while controls show, toggles them. */
     private val overlayActions = object : ReaderOverlayActions {
+        override fun turnPage(forward: Boolean) {
+            val nav = navigator as? OverflowableNavigator ?: return
+            if (!canNavigate()) return
+            val animated = !viewModel.einkMode.value
+            if (forward) nav.goForward(animated) else nav.goBackward(animated)
+        }
+
         override fun showSearchResult(locator: Locator) {
             goTo(locator)
             setChrome(false)
@@ -325,7 +355,7 @@ class ReaderActivity : AppCompatActivity() {
                             )
                             if (!chromeVisible && viewModel.tts.state.value.follow) {
                                 lastTtsMoveAt = android.os.SystemClock.elapsedRealtime()
-                                nav.go(locator, animated = false)
+                                if (canNavigate()) nav.go(locator, animated = false) else pendingJump = locator
                             }
                         }
                     }
@@ -419,6 +449,7 @@ class ReaderActivity : AppCompatActivity() {
      */
     private fun turnPage(forward: Boolean) {
         val nav = navigator as? OverflowableNavigator ?: return
+        if (!canNavigate()) return
         if (curlHost.curlEnabled()) {
             pageCurl.turnAnimated(forward)
             return
@@ -454,6 +485,7 @@ class ReaderActivity : AppCompatActivity() {
 
         override fun turn(forward: Boolean): Boolean {
             val nav = navigator as? OverflowableNavigator ?: return false
+            if (!canNavigate()) return false
             turnedFrom = nav.currentLocator.value
             onUserNavigated()
             return if (forward) nav.goForward(animated = false) else nav.goBackward(animated = false)
@@ -499,12 +531,12 @@ class ReaderActivity : AppCompatActivity() {
 
     private fun goTo(locator: Locator) {
         onUserNavigated()
-        navigator?.go(locator, animated = false)
+        if (canNavigate()) navigator?.go(locator, animated = false) else pendingJump = locator
     }
 
     private fun goTo(link: Link) {
-        onUserNavigated()
-        navigator?.go(link, animated = false)
+        val session = (viewModel.state.value as? ReaderState.Ready)?.session
+        session?.publication?.locatorFromLink(link)?.let(::goTo)
         setChrome(false)
     }
 
